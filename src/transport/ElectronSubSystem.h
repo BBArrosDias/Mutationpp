@@ -114,7 +114,15 @@ public:
     double Leefac() {
         const double Te = m_thermo.Te();
         const double me = m_collisions.mass()[0];
-        return 16.*m_thermo.P()/(3.*KB*Te)*std::sqrt(me/(TWOPI*KB*Te));
+        // The factor holds n kB Te with the number density n of the mixture
+        // (Magin, PhD thesis 2004, Eq. 4.11, B.6b and C.10).  That is the
+        // pressure only if all temperatures are equal, because
+        // P = n kB [Th + xe (Te - Th)].  The divisor is exactly 1 for
+        // Te = Th, so results with one temperature keep every digit.
+        const double Th = m_thermo.T();
+        const double xe = (m_thermo.hasElectrons() ? m_thermo.X()[0] : 0.0);
+        const double nkTe = m_thermo.P()/((Th + xe*(Te - Th))/Te);
+        return 16.*nkTe/(3.*KB*Te)*std::sqrt(me/(TWOPI*KB*Te));
     }
 
     /**

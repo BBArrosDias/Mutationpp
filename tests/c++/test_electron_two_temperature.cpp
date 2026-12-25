@@ -1,0 +1,317 @@
+/*
+ * Electron transport when the electrons and the heavy particles have
+ * different temperatures.
+ *
+ * Reference: T. Magin, PhD thesis (2004).
+ *   Eq. 4.11a   sigma_e(1) = 4/25 (xe qe)^2 / (kB^2 Te) / L00
+ *   Eq. 4.11b   sigma_e(2) = 4/25 (xe qe)^2 / (kB^2 Te) / (L00 - L01^2/L11)
+ *   Eq. C.10a-f L^pq = 64 xe/(75 kB) sqrt(me/(2 pi kB Te)) Lt^pq, where Lt^pq
+ *               holds mole fractions and collision integrals only
+ *   Eq. B.6b    n D_ej = 3/16 sqrt(2 pi kB Te/me) / Q11_ej, with the number
+ *               density n of the mixture
+ *   Eq. C.10g   xe/D_e = sum over the heavy species of xe x_j / D_ej
+ * None of these holds the pressure or the heavy temperature.  With fixed
+ * number densities and a fixed electron temperature the electron properties
+ * therefore do not change with the heavy temperature.
+ */
+
+#include "mutation++.h"
+#include <catch.hpp>
+#include <Eigen/Dense>
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace Mutation;
+
+namespace {
+
+// Partial densities in kg/m^3 with the composition of equilibrium at (T, P).
+Eigen::VectorXd equilibriumDensities(const char* name, double T, double P)
+{
+    MixtureOptions options(name);
+    options.setStateModel("Equil");
+    Mixture equil(options);
+    equil.setState(&P, &T, 1);
+    Eigen::VectorXd rho(equil.nSpecies());
+    for (int i = 0; i < equil.nSpecies(); ++i)
+        rho[i] = equil.X()[i]*equil.numberDensity()*equil.speciesMw(i)/NA;
+    return rho;
+}
+
+// Lt^pq of Eq. C.10a to C.10f, typed here from the thesis.
+Eigen::Matrix3d reducedMatrix(Mixture& mix)
+{
+    const Eigen::ArrayXd Q11 = mix.collisionDB().Q11ei();
+    const Eigen::ArrayXd Q12 = mix.collisionDB().Q12ei();
+    const Eigen::ArrayXd Q13 = mix.collisionDB().Q13ei();
+    const Eigen::ArrayXd Q14 = mix.collisionDB().Q14ei();
+    const Eigen::ArrayXd Q15 = mix.collisionDB().Q15ei();
+    const double Q22 = mix.collisionDB().Q22ee();
+    const double Q23 = mix.collisionDB().Q23ee();
+    const double Q24 = mix.collisionDB().Q24ee();
+    const double xe = mix.X()[0];
+    const double root2 = std::sqrt(2.);
+
+    Eigen::Matrix3d L = Eigen::Matrix3d::Zero();
+    for (int j = 1; j < mix.nSpecies(); ++j) {
+        const double x = mix.X()[j];
+        L(0,0) += x*Q11[j];
+        L(0,1) += x*(5./2.*Q11[j] - 3.*Q12[j]);
+        L(1,1) += x*(25./4.*Q11[j] - 15.*Q12[j] + 12.*Q13[j]);
+        L(0,2) += x*(35./8.*Q11[j] - 21./2.*Q12[j] + 6.*Q13[j]);
+        L(1,2) += x*(175./16.*Q11[j] - 315./8.*Q12[j] + 57.*Q13[j]
+            - 30.*Q14[j]);
+        L(2,2) += x*(1225./64.*Q11[j] - 735./8.*Q12[j] + 399./2.*Q13[j]
+            - 210.*Q14[j] + 90.*Q15[j]);
+    }
+    L(1,1) += xe*root2*Q22;
+    L(1,2) += xe*root2*(7./4.*Q22 - 2.*Q23);
+    L(2,2) += xe*root2*(77./16.*Q22 - 7.*Q23 + 5.*Q24);
+    L(1,0) = L(0,1);
+    L(2,0) = L(0,2);
+    L(2,1) = L(1,2);
+    return L;
+}
+
+struct Property {
+    std::string name;
+    Eigen::VectorXd value;
+};
+
+Eigen::VectorXd one(double x) { return Eigen::VectorXd::Constant(1, x); }
+
+Eigen::VectorXd flat(const Eigen::MatrixXd& m)
+{
+    return Eigen::Map<const Eigen::VectorXd>(m.data(), m.size());
+}
+
+// Every electron property that needs no property of the heavy particles.
+std::vector<Property> electronProperties(Mixture& mix)
+{
+    std::vector<Property> p;
+    for (int order = 1; order <= 3; ++order) {
+        const std::string o = ", order " + std::to_string(order);
+        p.push_back({"conductivity" + o, one(mix.electricConductivity(order))});
+        p.push_back({"diffusion coefficient" + o,
+            one(mix.electronDiffusionCoefficient(order))});
+        p.push_back({"conductivity with field" + o,
+            flat(mix.electricConductivityB(order))});
+        p.push_back({"diffusion coefficient with field" + o,
+            flat(mix.electronDiffusionCoefficientB(order))});
+        p.push_back({"alpha" + o, flat(mix.alpha(order))});
+        p.push_back({"alpha with field" + o, flat(mix.alphaB(order))});
+        if (order == 1)
+            continue;
+        p.push_back({"heat conductivity" + o,
+            one(mix.electronThermalConductivity(order))});
+        p.push_back({"heat conductivity with field" + o,
+            flat(mix.electronThermalConductivityB(order))});
+        p.push_back({"thermal diffusion ratio" + o,
+            one(mix.electronThermalDiffusionRatio(order))});
+        p.push_back({"thermal diffusion ratio with field" + o,
+            flat(mix.electronThermalDiffusionRatioB(order))});
+        p.push_back({"second thermal diffusion ratios" + o,
+            flat(mix.electronThermalDiffusionRatios2(order))});
+        p.push_back({"second thermal diffusion ratios with field" + o,
+            flat(mix.electronThermalDiffusionRatios2B(order))});
+    }
+    return p;
+}
+
+// Largest difference, relative to the largest entry of the reference.
+double gap(const Eigen::VectorXd& value, const Eigen::VectorXd& reference)
+{
+    return (value - reference).cwiseAbs().maxCoeff()
+        / reference.cwiseAbs().maxCoeff();
+}
+
+struct Case {
+    double T;   // K, temperature of the equilibrium composition
+    double P;   // Pa, pressure of the equilibrium composition
+    double Te;  // K, electron temperature of the test
+};
+
+// Mole fraction of electrons 0.026 and 0.43.
+const Case cases[] = {{9000., 10000., 9000.}, {14000., 10000., 12000.}};
+
+// K.  A negative entry stands for the electron temperature.
+const double heavyTemperatures[] = {-1., 6000., 3000., 1000., 20000.};
+
+} // namespace
+
+TEST_CASE("Electric conductivity with two temperatures follows Magin Eq. 4.11",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+    REQUIRE(mix.speciesIndex("e-") == 0);
+    const double me = mix.speciesMw(0)/NA;
+
+    for (const Case& c : cases) {
+        const Eigen::VectorXd rho = equilibriumDensities("air_11", c.T, c.P);
+        // Number density from the input alone.
+        double n = 0.;
+        for (int i = 0; i < mix.nSpecies(); ++i)
+            n += rho[i]*NA/mix.speciesMw(i);
+
+        for (double heavy : heavyTemperatures) {
+            const double T[] = {heavy < 0. ? c.Te : heavy, c.Te};
+            INFO("composition of " << c.T << " K, Th = " << T[0]
+                << " K, Te = " << T[1] << " K");
+            mix.setState(rho.data(), T, 1);
+            const double xe = mix.X()[0];
+            REQUIRE(xe > 0.01);
+
+            const Eigen::Matrix3d Lt = reducedMatrix(mix);
+            const double factor =
+                64.*xe/(75.*KB)*std::sqrt(me/(TWOPI*KB*c.Te));
+            const double front = 4./25.*(xe*QE)*(xe*QE)/(KB*KB*c.Te);
+
+            // Eq. 4.11a and 4.11b.
+            const double L00 = factor*Lt(0,0), L01 = factor*Lt(0,1);
+            const double L11 = factor*Lt(1,1);
+            const double sigma1 = front/L00;
+            const double sigma2 = front/(L00 - L01*L01/L11);
+            // The third order inverts the 3x3 matrix of Eq. C.10 in the same
+            // way.
+            const double sigma3 = front*Lt.inverse()(0,0)/factor;
+
+            INFO("formula: " << sigma1 << ", " << sigma2 << ", " << sigma3
+                << " S/m; library: " << mix.electricConductivity(1) << ", "
+                << mix.electricConductivity(2) << ", "
+                << mix.electricConductivity(3) << " S/m");
+            CHECK(std::abs(mix.electricConductivity(1) - sigma1)
+                <= 1.e-10*sigma1);
+            CHECK(std::abs(mix.electricConductivity(2) - sigma2)
+                <= 1.e-10*sigma2);
+            CHECK(std::abs(mix.electricConductivity(3) - sigma3)
+                <= 1.e-10*sigma3);
+            CHECK(sigma1 < sigma2);
+
+            // Eq. B.6b and C.10g.
+            double sum = 0.;
+            const Eigen::ArrayXd Q11 = mix.collisionDB().Q11ei();
+            for (int j = 1; j < mix.nSpecies(); ++j)
+                sum += mix.X()[j]*Q11[j]
+                    / (3./(16.*n)*std::sqrt(TWOPI*KB*c.Te/me));
+            INFO("diffusion coefficient: formula " << 1./sum << ", library "
+                << mix.electronDiffusionCoefficient(1) << " m^2/s");
+            CHECK(std::abs(mix.electronDiffusionCoefficient(1)*sum - 1.)
+                <= 1.e-10);
+        }
+    }
+}
+
+TEST_CASE("Electron properties do not depend on the heavy temperature",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+
+    for (double B : {0., 0.5}) {   // T
+        mix.setBField(B);
+        for (const Case& c : cases) {
+            const Eigen::VectorXd rho =
+                equilibriumDensities("air_11", c.T, c.P);
+            double T[] = {c.Te, c.Te};
+            mix.setState(rho.data(), T, 1);
+            const std::vector<Property> reference = electronProperties(mix);
+
+            for (double heavy : heavyTemperatures) {
+                if (heavy < 0.)
+                    continue;
+                T[0] = heavy;
+                mix.setState(rho.data(), T, 1);
+                const std::vector<Property> now = electronProperties(mix);
+                REQUIRE(now.size() == reference.size());
+                for (std::size_t k = 0; k < now.size(); ++k) {
+                    INFO(now[k].name << ", B = " << B << " T, composition of "
+                        << c.T << " K, Th = " << heavy << " K, Te = " << c.Te
+                        << " K: " << now[k].value.transpose() << " against "
+                        << reference[k].value.transpose());
+                    REQUIRE(now[k].value.allFinite());
+                    CHECK(gap(now[k].value, reference[k].value) <= 1.e-10);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Electron properties along the magnetic field equal those without",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+
+    for (double B : {0., 0.5}) {   // T
+        mix.setBField(B);
+        for (const Case& c : cases) {
+            const Eigen::VectorXd rho =
+                equilibriumDensities("air_11", c.T, c.P);
+            for (double heavy : heavyTemperatures) {
+                const double T[] = {heavy < 0. ? c.Te : heavy, c.Te};
+                INFO("B = " << B << " T, composition of " << c.T
+                    << " K, Th = " << T[0] << " K, Te = " << T[1] << " K");
+                mix.setState(rho.data(), T, 1);
+
+                for (int order = 2; order <= 3; ++order) {
+                    INFO("order " << order);
+                    // The plain heat conductivity never held the pressure.
+                    const double plain =
+                        mix.electronThermalConductivity(order);
+                    const Eigen::Vector3d field =
+                        mix.electronThermalConductivityB(order);
+                    INFO("heat conductivity " << plain << ", along the field "
+                        << field[0] << " W/(m K)");
+                    CHECK(std::abs(field[0] - plain) <= 1.e-10*plain);
+                    if (B == 0.) {
+                        CHECK(std::abs(field[1] - plain) <= 1.e-10*plain);
+                        CHECK(field[2] == 0.);
+                    }
+                }
+
+                // The first-order alpha coefficients are the shares of the
+                // heavy species in the friction on the electrons.
+                const Eigen::VectorXd alpha = mix.alpha(1);
+                INFO("sum of alpha " << alpha.sum());
+                CHECK(std::abs(alpha.sum() - 1.) <= 1.e-12);
+                CHECK(alpha.minCoeff() >= 0.);
+            }
+        }
+    }
+}
+
+TEST_CASE("Electron properties with equal temperatures match one temperature",
+          "[transport][electrons]")
+{
+    MixtureOptions one("air_11");
+    one.setStateModel("ChemNonEq1T");
+    Mixture single(one);
+    MixtureOptions two("air_11");
+    two.setStateModel("ChemNonEqTTv");
+    Mixture pair(two);
+
+    for (double B : {0., 0.5}) {   // T
+        single.setBField(B);
+        pair.setBField(B);
+        for (const Case& c : cases) {
+            const Eigen::VectorXd rho =
+                equilibriumDensities("air_11", c.T, c.P);
+            const double T[] = {c.Te, c.Te};
+            single.setState(rho.data(), T, 1);
+            pair.setState(rho.data(), T, 1);
+            const std::vector<Property> a = electronProperties(single);
+            const std::vector<Property> b = electronProperties(pair);
+            REQUIRE(a.size() == b.size());
+            for (std::size_t k = 0; k < a.size(); ++k) {
+                INFO(a[k].name << ", B = " << B << " T, composition of "
+                    << c.T << " K, T = " << c.Te << " K");
+                CHECK(gap(b[k].value, a[k].value) <= 1.e-12);
+            }
+        }
+    }
+}

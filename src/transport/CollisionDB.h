@@ -182,8 +182,13 @@ public:
     double Leefac() {
         const double Te = m_thermo.Te();
         const double me = m_mass(0);
-        const double xe = m_thermo.X()[0];
-        return 16.*m_thermo.P()/(3.*KB*Te)*std::sqrt(me/(TWOPI*KB*Te));
+        // n kB Te with the number density n of the mixture, as in
+        // ElectronSubSystem::Leefac().  It is the pressure only if all
+        // temperatures are equal.
+        const double Th = m_thermo.T();
+        const double xe = (m_thermo.hasElectrons() ? m_thermo.X()[0] : 0.0);
+        const double nkTe = m_thermo.P()/((Th + xe*(Te - Th))/Te);
+        return 16.*nkTe/(3.*KB*Te)*std::sqrt(me/(TWOPI*KB*Te));
     }
 
     /**
