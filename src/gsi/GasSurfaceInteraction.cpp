@@ -45,6 +45,21 @@ using namespace Mutation::Utilities::IO;
 namespace Mutation {
     namespace GasSurfaceInteraction {
 
+namespace {
+
+// A mixture without a gsi_mechanism has no surface and no surface state.  Its
+// wall methods say so instead of using a null pointer.
+template <typename T>
+T& present(T* const p)
+{
+    if (p == NULL)
+        throw LogicError()
+            << "The mixture has no gsi_mechanism and therefore no surface.";
+    return *p;
+}
+
+} // namespace
+
 //==============================================================================
 
 GasSurfaceInteraction::GasSurfaceInteraction(
@@ -133,7 +148,7 @@ void GasSurfaceInteraction::setSurfaceState(
     const double* const p_mass, const double* const p_energy,
 	const int state_variable)
 {
-    mp_surf_state->setSurfaceState(p_mass, p_energy, state_variable);
+    present(mp_surf_state).setSurfaceState(p_mass, p_energy, state_variable);
 }
 
 //==============================================================================
@@ -142,7 +157,7 @@ void GasSurfaceInteraction::getSurfaceState(
     double* const p_mass, double* const p_energy,
     const int state_variable)
 {
-    mp_surf_state->getSurfaceState(p_mass, p_energy, state_variable);
+    present(mp_surf_state).getSurfaceState(p_mass, p_energy, state_variable);
 }
 
 //==============================================================================
@@ -151,7 +166,7 @@ void GasSurfaceInteraction::surfaceReactionRates(
     double* const p_surf_reac_rates)
 {
     VectorXd v_wrk = Map<VectorXd>(p_surf_reac_rates, m_thermo.nSpecies());
-    mp_surf->computeSurfaceReactionRates(v_wrk);
+    present(mp_surf).computeSurfaceReactionRates(v_wrk);
 
     for (int i = 0; i < m_thermo.nSpecies(); i++)
 	    p_surf_reac_rates[i] = v_wrk(i);
@@ -163,8 +178,8 @@ void GasSurfaceInteraction::surfaceReactionRatesPerReaction(
     double* const p_surf_rates_per_reac)
 {
     Eigen::VectorXd v_surf_rates_per_reac =
-        mp_surf->computeSurfaceReactionRatesPerReaction();
-	for (int i_r = 0; i_r < mp_surf->nSurfaceReactions(); i_r++){
+        present(mp_surf).computeSurfaceReactionRatesPerReaction();
+	for (int i_r = 0; i_r < present(mp_surf).nSurfaceReactions(); i_r++){
 	    p_surf_rates_per_reac[i_r] = v_surf_rates_per_reac(i_r);
 	}
 }
@@ -173,7 +188,7 @@ void GasSurfaceInteraction::surfaceReactionRatesPerReaction(
 
 int GasSurfaceInteraction::nSurfaceReactions()
 {
-    return mp_surf->nSurfaceReactions();
+    return present(mp_surf).nSurfaceReactions();
 }
 
 //==============================================================================
@@ -181,7 +196,7 @@ int GasSurfaceInteraction::nSurfaceReactions()
 void GasSurfaceInteraction::setDiffusionModel(
     const double* const p_mole_frac_edge, const double& dx)
 {
-    mp_surf->setDiffusionModel(Map<const VectorXd>(
+    present(mp_surf).setDiffusionModel(Map<const VectorXd>(
         p_mole_frac_edge, m_thermo.nSpecies()), dx);
 }
 
@@ -189,7 +204,7 @@ void GasSurfaceInteraction::setDiffusionModel(
 
 void GasSurfaceInteraction::setGasFourierHeatFluxModel(
     const double* const p_T_edge, const double& dx) {
-    mp_surf->setGasFourierHeatFluxModel(Map<const VectorXd>(
+    present(mp_surf).setGasFourierHeatFluxModel(Map<const VectorXd>(
         p_T_edge, m_thermo.nEnergyEqns()), dx);
 }
 
@@ -197,57 +212,60 @@ void GasSurfaceInteraction::setGasFourierHeatFluxModel(
 
 void GasSurfaceInteraction::setGasRadHeatFlux(
     const double* const m_gas_rad_heat_flux) {
-    mp_surf->setGasRadHeatFlux(*m_gas_rad_heat_flux);
+    present(mp_surf).setGasRadHeatFlux(*m_gas_rad_heat_flux);
 }
 
 //==============================================================================
 
 bool GasSurfaceInteraction::solveSurfaceBalance()
 {
-    return mp_surf->solveSurfaceBalance();
+    return present(mp_surf).solveSurfaceBalance();
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::setIterationsSurfaceBalance(const int& iter)
 {
-    if (mp_surf == NULL)
-        throw LogicError()
-            << "The mixture has no gsi_mechanism and no surface balance.";
+    Surface& surface = present(mp_surf);
 
-    mp_surf->setIterationsSurfaceBalance(iter);
+    // The solver stores the limit unsigned, so a negative one would be huge.
+    if (iter < 1)
+        throw InvalidInputError("iterations", iter)
+            << "The surface balance needs a limit of at least 1 iteration.";
+
+    surface.setIterationsSurfaceBalance(iter);
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::setWriteConvergenceSurfaceBalance(const bool flag)
 {
-    mp_surf->setWriteConvergenceSurfaceBalance(flag);
+    present(mp_surf).setWriteConvergenceSurfaceBalance(flag);
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::setConvergenceToleranceSurfaceBalance(const double& tol)
 {
-    mp_surf->setConvergenceToleranceSurfaceBalance(tol);
+    present(mp_surf).setConvergenceToleranceSurfaceBalance(tol);
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::getMassBlowingRate(double& mdot){
-    mdot = mp_surf->massBlowingRate();
+    mdot = present(mp_surf).massBlowingRate();
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::getRadiativeHeatFlux(double& qrad){
-    qrad = mp_surf->radiativeHeatFlux();
+    qrad = present(mp_surf).radiativeHeatFlux();
 }
 
 //==============================================================================
 
 void GasSurfaceInteraction::getSurfaceEmissivity(double& eps){
-    eps = mp_surf->surfaceEmissivity();
+    eps = present(mp_surf).surfaceEmissivity();
 }
 
 //==============================================================================
