@@ -29,8 +29,22 @@
 #include "Thermodynamics.h"
 #include "Transport.h"
 
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <sstream>
+#include <vector>
+
 namespace Mutation {
     namespace Thermodynamics {
+
+namespace {
+
+/// Lowest and highest temperature of the search for a given density and energy
+const double EQUIL_T_MIN = 50.0;
+const double EQUIL_T_MAX = 1.0e5;
+
+} // namespace
 
 /**
  * @ingroup statemodels
@@ -79,6 +93,11 @@ public:
      *   0: conserved variables (mixture density, static energy density)
      *   1: primitive set 1 (pressure, temperature)
      *   2: primitive set 2 (elemental mole fractions,  {P, T} array)
+     *
+     * Set 0 starts from the present state.  A density that is not positive
+     * and finite, or an energy density that is not finite, is refused.  If no
+     * temperature gives the density and energy, the state before the call is
+     * kept.  Both cases throw an Error.
      */
     virtual void setState(
         const double* const p_mass, const double* const p_energy,
@@ -89,84 +108,54 @@ public:
         switch (vars) {
             // Given density and energy density (conserved variables)
             case 0: {
-                assert(p_mass[0]   > 0.0);
-                assert(p_energy[0] > 0.0);
-
-                const int ns = m_thermo.nSpecies();
-                const int max_iters = 50;
-                const double tol = 1.0e-12;
-                const double tolAbs = 1.0e-10;
                 const double rho  = p_mass[0];
                 const double rhoe = p_energy[0];
+                if (!(rho > 0.0) || !std::isfinite(rho) || !std::isfinite(rhoe)) {
+                    std::ostringstream details;
+                    details << std::setprecision(17)
+                            << "Equil needs a positive, finite density and a "
+                            << "finite energy density.\ndensity [kg/m^3] = "
+                            << rho << ", energy [J/m^3] = " << rhoe;
+                    throw Error("Equil state input") << details.str();
+                }
+                // The energy may be negative: with the enthalpy reference at
+                // 298.15 K, cold gas has a negative energy.
 
-                double mw, h, cpeq, dfdt, dmwdt, f1, f2, dT;
+                // The present state is the first guess.  It is also the state
+                // that remains if no temperature is found.
+                const int ns = m_thermo.nSpecies();
+                const double T_old = m_T;
+                const double P_old = m_P;
+                std::copy(mp_X, mp_X+ns, mp_work);
 
-                // Use the previous solution as the initial guess
-                //m_thermo.equilibriumComposition(m_T, m_P, mp_X);
-                m_thermo.speciesHOverRT(m_T, mp_h);
-                mw = m_thermo.mixtureMw();
-
-                h = 0.0;
-                for (int i = 0; i < ns; ++i)
-                    h += mp_h[i]*mp_X[i];
-                h *= RU*m_T;
-                f1 = rhoe - rho*h/mw + m_P;
-                f2 = rho - m_P*mw/(RU*m_T);
-
-                int iter = 0;
-                while ((std::max(std::abs(f1/(std::abs(rhoe)+tolAbs)),std::abs(f2/(rho+tolAbs))) > tol)
-                        && (std::max(std::abs(f1),std::abs(f2)) > tolAbs)) {
-                    // Print warning if this is taking too long
-                    if (++iter % max_iters == 0) {
-                        std::cout << "setState() taking too many iterations for Equil StateModel!"
-                             << " It is likely that the input arguments are not feasible..." << std::endl;
-                        std::cout << "density [kg/m^3] = " << rho << ", energy [J/m^3] = " << rhoe << std::endl;
-                    }
-
-                    // Compute df1/dT which is the main term
-                    m_thermo.speciesCpOverR(m_T, mp_cp);
-
-                    for (int i = 0; i < ns; ++i)
-                        mp_dxdt[i] = -mp_h[i] / m_T;
-                    m_thermo.equilSolver()->dXdg(mp_dxdt, mp_dxdt);
-
-                    cpeq = 0;
-                    for (int i = 0; i < ns; ++i)
-                        cpeq += mp_h[i]*mp_dxdt[i];
-                    cpeq *= m_T;
-                    for (int i = 0; i < ns; ++i)
-                        cpeq += mp_cp[i]*mp_X[i];
-                    cpeq *= RU;
-
-                    dmwdt = 0.0;
-                    for (int i = 0; i < ns; ++i)
-                        dmwdt += m_thermo.speciesMw(i)*mp_dxdt[i];
-
-                    dfdt = rho*(cpeq*mw - h*dmwdt)/(mw*mw);
-
-                    // Update T
-                    dT = -f1/dfdt;
-                    while (dT > m_T) dT *= 0.5; // prevent negative T
-                    m_T -= dT;
-
-                    // Update P (lagging Mwmix)
-                    m_P = rho*RU*m_T/mw;
-
-                    // Update the composition
-                    equilibrate(m_T, m_P);
-
-                    // Recompute f (and mw, h)
-                    m_thermo.speciesHOverRT(m_T, mp_h);
-                    mw = m_thermo.mixtureMw();
-
-                    h = 0.0;
-                    for (int i = 0; i < ns; ++i)
-                        h += mp_h[i]*mp_X[i];
-                    h *= RU*m_T;
-                    f1 = rhoe - rho*h/mw + m_P;
-                    f2 = rho - m_P*mw/(RU*m_T);
+                bool found = false;
+                try {
+                    found = newtonDensityEnergy(rho, rhoe);
+                } catch (const Error&) {
+                    // A step left the range of the equilibrium solver
                 }
 
+                if (!found) {
+                    try {
+                        found = bracketDensityEnergy(rho, rhoe, T_old, mp_work);
+                    } catch (const Error&) {
+                        // Reported below
+                    }
+                }
+
+                if (!found) {
+                    restoreState(T_old, P_old, mp_work);
+                    std::ostringstream details;
+                    details << std::setprecision(17)
+                            << "No equilibrium temperature from " << EQUIL_T_MIN
+                            << " K to " << EQUIL_T_MAX << " K gives this density "
+                            << "and energy.  The state before the call is kept."
+                            << "\ndensity [kg/m^3] = " << rho
+                            << ", energy [J/m^3] = " << rhoe
+                            << ", T_kept [K] = " << T_old
+                            << ", P_kept [Pa] = " << P_old;
+                    throw Error("Equil energy recovery") << details.str();
+                }
             }
             break;
 
@@ -248,6 +237,255 @@ public:
 
 
 private:
+
+    /**
+     * True while the energy mismatch f1 and the density mismatch f2 are above
+     * the tolerances of the density and energy update.
+     */
+    static bool mismatchTooLarge(
+        const double f1, const double f2, const double rho, const double rhoe)
+    {
+        const double tol = 1.0e-12;
+        const double tolAbs = 1.0e-10;
+        return (std::max(std::abs(f1/(std::abs(rhoe)+tolAbs)),std::abs(f2/(rho+tolAbs))) > tol)
+                && (std::max(std::abs(f1),std::abs(f2)) > tolAbs);
+    }
+
+    /**
+     * Newton iteration on the temperature for a given density and energy
+     * density, starting from the present state.  Each step uses the pressure
+     * that follows from the molar mass of the step before.  A full step can
+     * jump across the range in which the gas dissociates and the iteration then
+     * repeats a cycle of temperatures, so it is limited to 50 steps.
+     *
+     * @return false if the iteration has not converged
+     */
+    bool newtonDensityEnergy(const double rho, const double rhoe)
+    {
+        const int ns = m_thermo.nSpecies();
+        const int max_iters = 50;
+
+        double mw, h, cpeq, dfdt, dmwdt, f1, f2, dT;
+
+        // Use the previous solution as the initial guess
+        //m_thermo.equilibriumComposition(m_T, m_P, mp_X);
+        m_thermo.speciesHOverRT(m_T, mp_h);
+        mw = m_thermo.mixtureMw();
+
+        h = 0.0;
+        for (int i = 0; i < ns; ++i)
+            h += mp_h[i]*mp_X[i];
+        h *= RU*m_T;
+        f1 = rhoe - rho*h/mw + m_P;
+        f2 = rho - m_P*mw/(RU*m_T);
+
+        int iter = 0;
+        while (mismatchTooLarge(f1, f2, rho, rhoe)) {
+            if (iter++ == max_iters)
+                return false;
+
+            // Compute df1/dT which is the main term
+            m_thermo.speciesCpOverR(m_T, mp_cp);
+
+            for (int i = 0; i < ns; ++i)
+                mp_dxdt[i] = -mp_h[i] / m_T;
+            m_thermo.equilSolver()->dXdg(mp_dxdt, mp_dxdt);
+
+            cpeq = 0;
+            for (int i = 0; i < ns; ++i)
+                cpeq += mp_h[i]*mp_dxdt[i];
+            cpeq *= m_T;
+            for (int i = 0; i < ns; ++i)
+                cpeq += mp_cp[i]*mp_X[i];
+            cpeq *= RU;
+
+            dmwdt = 0.0;
+            for (int i = 0; i < ns; ++i)
+                dmwdt += m_thermo.speciesMw(i)*mp_dxdt[i];
+
+            dfdt = rho*(cpeq*mw - h*dmwdt)/(mw*mw);
+
+            // Update T
+            dT = -f1/dfdt;
+            if (!std::isfinite(dT))
+                return false; // The halving below would not end
+            while (dT > m_T) dT *= 0.5; // prevent negative T
+            m_T -= dT;
+
+            // Update P (lagging Mwmix)
+            m_P = rho*RU*m_T/mw;
+
+            // Update the composition
+            equilibrate(m_T, m_P);
+
+            // Recompute f (and mw, h)
+            m_thermo.speciesHOverRT(m_T, mp_h);
+            mw = m_thermo.mixtureMw();
+
+            h = 0.0;
+            for (int i = 0; i < ns; ++i)
+                h += mp_h[i]*mp_X[i];
+            h *= RU*m_T;
+            f1 = rhoe - rho*h/mw + m_P;
+            f2 = rho - m_P*mw/(RU*m_T);
+        }
+
+        // A mismatch that is not a number also ends the loop
+        return std::isfinite(f1) && std::isfinite(f2);
+    }
+
+    /**
+     * Sets the equilibrium state at temperature T that has the density rho and
+     * computes its energy mismatch f1 and density mismatch f2.  The pressure
+     * follows from the molar mass, which in turn depends on the pressure, so
+     * the two are iterated.  mw is the first guess of the molar mass and
+     * returns its value.  scale is the size of the terms that f1 is the
+     * difference of.
+     *
+     * @return false if pressure and molar mass do not become consistent
+     */
+    bool energyMismatch(
+        const double T, const double rho, const double rhoe, double& mw,
+        double& f1, double& f2, double& scale)
+    {
+        const int ns = m_thermo.nSpecies();
+
+        double P = rho*RU*T/mw;
+        bool consistent = false;
+        for (int i = 0; i < 100 && !consistent; ++i) {
+            equilibrate(T, P);
+            mw = m_thermo.mixtureMw();
+            const double P_new = rho*RU*T/mw;
+            consistent = (std::abs(P_new - P) <= 1.0e-13*P_new);
+            if (!consistent)
+                P = P_new;
+        }
+        if (!consistent)
+            return false;
+
+        m_thermo.speciesHOverRT(T, mp_h);
+        double h = 0.0;
+        double h_abs = 0.0;
+        for (int i = 0; i < ns; ++i) {
+            h += mp_h[i]*mp_X[i];
+            h_abs += std::abs(mp_h[i]*mp_X[i]);
+        }
+        h *= RU*T;
+        f1 = rhoe - rho*h/mw + m_P;
+        f2 = rho - m_P*mw/(RU*T);
+        scale = std::abs(rhoe) + rho*h_abs*RU*T/mw + m_P;
+
+        return std::isfinite(f1) && std::isfinite(f2);
+    }
+
+    /**
+     * Finds the temperature for a given density and energy density without
+     * the first guess having to be close.  At a fixed density the energy rises
+     * with the temperature, so the energy mismatch has one change of sign.  The
+     * search walks from T_start towards it, until it has one temperature that
+     * is too cold and one that is too hot, and then narrows this interval by
+     * false position with the Illinois rule.
+     *
+     * Near zero energy the enthalpy and pressure terms of the mismatch cancel
+     * and its tolerance, which is relative to the energy, can be below their
+     * rounding errors.  The interval then closes to two neighbouring numbers
+     * first.  No better temperature exists then, and the state is accepted if
+     * its mismatch is below 1e-12 of the size of these terms.
+     *
+     * @return false if no temperature from EQUIL_T_MIN to EQUIL_T_MAX is found
+     */
+    bool bracketDensityEnergy(
+        const double rho, const double rhoe, const double T_start,
+        const double* const p_X_start)
+    {
+        const double growth = 1.5;
+        const int max_iters = 200;
+
+        double mw = m_thermo.mixtureMwMole(p_X_start);
+        double f2, scale;
+
+        // A positive mismatch means that the temperature is too low
+        double Ta = std::min(std::max(T_start, EQUIL_T_MIN), EQUIL_T_MAX);
+        double fa;
+        if (!energyMismatch(Ta, rho, rhoe, mw, fa, f2, scale))
+            return false;
+        if (!mismatchTooLarge(fa, f2, rho, rhoe))
+            return true;
+
+        double Tb, fb;
+        while (true) {
+            if ((fa > 0.0 && Ta >= EQUIL_T_MAX) || (fa < 0.0 && Ta <= EQUIL_T_MIN))
+                return false;
+
+            Tb = (fa > 0.0 ?
+                std::min(Ta*growth, EQUIL_T_MAX) : std::max(Ta/growth, EQUIL_T_MIN));
+            if (!energyMismatch(Tb, rho, rhoe, mw, fb, f2, scale))
+                return false;
+            if (!mismatchTooLarge(fb, f2, rho, rhoe))
+                return true;
+            if ((fa > 0.0) != (fb > 0.0))
+                break;
+
+            Ta = Tb;
+            fa = fb;
+        }
+
+        // The solution is between Ta and Tb
+        for (int iter = 0; iter < max_iters; ++iter) {
+            const double T_low  = std::min(Ta, Tb);
+            const double T_high = std::max(Ta, Tb);
+
+            double Tc = Tb - fb*(Tb - Ta)/(fb - fa);
+            if (!(Tc > T_low && Tc < T_high))
+                Tc = 0.5*(Ta + Tb);
+            if (!(Tc > T_low && Tc < T_high)) {
+                // Neighbouring numbers.  The mixture is at Tb.
+                return std::abs(fb) <= 1.0e-12*scale;
+            }
+
+            double fc;
+            if (!energyMismatch(Tc, rho, rhoe, mw, fc, f2, scale))
+                return false;
+            if (!mismatchTooLarge(fc, f2, rho, rhoe))
+                return true;
+
+            // Illinois rule: an end that stays gets half its mismatch
+            if ((fc > 0.0) != (fb > 0.0)) {
+                Ta = Tb;
+                fa = fb;
+            } else {
+                fa *= 0.5;
+            }
+            Tb = Tc;
+            fb = fc;
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns to a state that was valid before.  The equilibrium solver is set
+     * back as well, because derivatives are taken from its last solution.
+     */
+    void restoreState(const double T, const double P, const double* const p_X)
+    {
+        const int ns = m_thermo.nSpecies();
+
+        try {
+            std::vector<double> elements(m_thermo.nElements());
+            std::vector<double> trial(ns);
+            m_thermo.convert<X_TO_XE>(p_X, elements.data());
+            m_thermo.equilSolver()->equilibrate(
+                T, P, elements.data(), trial.data());
+        } catch (const Error&) {
+            // The state itself is restored in any case
+        }
+
+        if (p_X != mp_X)
+            std::copy(p_X, p_X+ns, mp_X);
+        m_T = m_Te = m_Tr = m_Tv = m_Tel = T;
+        m_P = P;
+    }
 
     double* mp_h;
     double* mp_work;
