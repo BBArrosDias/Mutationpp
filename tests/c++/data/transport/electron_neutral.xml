@@ -1,0 +1,116 @@
+<!-- Electron-neutral pairs without own Q14 and Q15 for test_electron_integrals.cpp.
+     They are not meant for simulations. -->
+<collisions>
+    <defaults>
+        <electron-neutral>
+            <Q12 type="from C*"/>
+            <Q13 type="from B*"/>
+            <Q14 type="from Q11-Q13"/>
+            <Q15 type="from Q11-Q13"/>
+        </electron-neutral>
+        <charged>
+            <Q11 type="Debye-Huckel"/>
+            <Q12 type="Debye-Huckel"/>
+            <Q13 type="Debye-Huckel"/>
+            <Q14 type="Debye-Huckel"/>
+            <Q15 type="Debye-Huckel"/>
+            <Q22 type="Debye-Huckel"/>
+            <Q23 type="Debye-Huckel"/>
+            <Q24 type="Debye-Huckel"/>
+        </charged>
+    </defaults>
+
+    <!-- Exact averages in m^2 of cross sections proportional to E^(-1/2) for Ar,
+         E^(1/2) for CO, and independent of the energy E for C -->
+    <pair s1="e-" s2="Ar">
+        <Q11 type="constant" value="3.0e-19"/>
+        <Q12 type="constant" value="2.5e-19"/>
+        <Q13 type="constant" value="2.1875e-19"/>
+    </pair>
+    <pair s1="e-" s2="CO">
+        <Q11 type="constant" value="2.4e-19"/>
+        <Q12 type="constant" value="2.8e-19"/>
+        <Q13 type="constant" value="3.15e-19"/>
+    </pair>
+    <pair s1="e-" s2="C">
+        <Q11 type="constant" value="1.0e-19"/>
+        <Q12 type="constant" value="1.0e-19"/>
+        <Q13 type="constant" value="1.0e-19"/>
+    </pair>
+
+    <!-- Copied from data/transport/collisions.xml, which also has the published
+         Q14 and Q15 of these two -->
+    <pair s1="e-" s2="H">
+        <Q11 type="Bruno-Eq(19)" ref="Bruno2010">
+            1.035291134e+1 -1.583011620e+0 1.245844036e+1 -2.328519000e-1 5.366285730e-2 -5.343729290e+0 9.355617520e+0 -2.154634270e+0 </Q11>
+        <Q12 type="Bruno-Eq(19)" ref="Bruno2010">
+            1.009959930e+1 -1.500683520e+0 1.254524872e+1 -7.295298680e-2 4.373012680e-2 -5.731668470e+0 9.097981790e+0 -2.132651270e+0 </Q12>
+        <Q13 type="Bruno-Eq(19)" ref="Bruno2010">
+            9.844433410e+0 -1.425688300e+0 1.297194554e+1 -9.240674890e-2 2.327549870e-2 -5.719480570e+0 8.832598700e+0 -2.057970130e+0 </Q13>
+    </pair>
+    <pair s1="e-" s2="He">
+        <Q11 type="Bruno-Eq(19)" ref="Bruno2010">
+            1.059136372e+1 -1.526971250e+0 2.188924320e-2 -1.737914850e+1 1.990197650e+0 1.913183426e+1 -3.873457160e+0 5.239042000e+1 </Q11>
+        <Q12 type="Bruno-Eq(19)" ref="Bruno2010">
+            1.038275022e+1 -1.474646570e+0 6.907413960e-2 -3.377239560e+0 1.544303660e+0 3.606175647e+1 -1.156293560e+2 8.285050640e+1 </Q12>
+        <Q13 type="Bruno-Eq(19)" ref="Bruno2010">
+            1.021366567e+1 -1.446217650e+0 1.576832100e-1 -4.071854700e-1 1.221191540e+0 3.606175647e+1 -4.168956220e+1 2.495446099e+1 </Q13>
+    </pair>
+
+    <!-- Copied from data/transport/collisions.xml -->
+    <pair s1="e-" s2="N">
+        <Q11 type="table" units="K,Å-Å" multpi="yes" ref="Wright2005" accuracy="35">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             9.04  4.06  3.33  2.93  2.53  2.34  2.13  1.98 </Q11>
+        <Bst type="table" ref="Wright2005" accuracy="20">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             1.52  1.04  1.00  0.99  1.01  1.03  1.16  1.40 </Bst>
+        <Cst type="table" ref="Wright2005" accuracy="20">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             0.63  0.67  0.74  0.79  0.87  0.90  0.93  0.89 </Cst>
+    </pair>
+    <pair s1="e-" s2="N2">
+        <Q11 type="table" units="K,Å-Å" multpi="yes" ref="Wright2005" accuracy="25">
+              500  1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             1.56  2.17  2.91  3.59  3.80  3.93  3.99  3.91  3.57  3.29 </Q11>
+        <Bst type="table" ref="Wright2005" accuracy="20">
+              500  1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             0.69  0.61  0.82  0.83  0.96  1.08  1.22  1.25  1.20  1.14 </Bst>
+        <Cst type="table" ref="Wright2005" accuracy="20">
+              500  1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             1.18  1.16  1.12  1.09  1.08  1.05  0.99  0.95  0.91  0.91 </Cst>
+    </pair>
+    <pair s1="e-" s2="NO">
+        <Q11 type="table" units="K,Å-Å" multpi="yes" ref="Wright2005" accuracy="35">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             4.53  4.64  4.29  3.97  3.48  3.17  2.75  2.55 </Q11>
+        <Bst type="table" ref="Wright2005" accuracy="20">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             1.09  1.38  1.34  1.28  1.19  1.13  1.07  1.07 </Bst>
+        <Cst type="table" ref="Wright2005" accuracy="20">
+             2000  4000  5000  6000  8000 10000 15000 20000,
+             1.15  0.90  0.87  0.85  0.85  0.87  0.90  0.93 </Cst>
+    </pair>
+    <pair s1="e-" s2="O">
+        <Q11 type="table" units="K,Å-Å" multpi="yes" ref="Wright2005" accuracy="30">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             0.72  0.85  0.98  1.02  1.05  1.09  1.13  1.20  1.26 </Q11>
+        <Bst type="table" ref="Wright2005" accuracy="20">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             0.81  0.85  0.89  0.90  0.91  0.90  0.89  0.87  0.86 </Bst>
+        <Cst type="table" ref="Wright2005" accuracy="20">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             1.09  1.08  1.06  1.05  1.05  1.05  1.05  1.05  1.06 </Cst>
+    </pair>
+    <pair s1="e-" s2="O2">
+        <Q11 type="table" units="K,Å-Å" multpi="yes" ref="Wright2005" accuracy="20">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             1.31  1.72  1.99  2.04  2.06  2.06  2.05  1.99  1.96 </Q11>
+        <Bst type="table" ref="Wright2005" accuracy="20">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             0.68  0.86  0.99  1.02  1.04  1.07  1.07  1.03  1.00 </Bst>
+        <Cst type="table" ref="Wright2005" accuracy="20">
+             1000  2000  4000  5000  6000  8000 10000 15000 20000,
+             1.16  1.10  1.04  1.03  1.01  0.99  0.98  0.98  0.98 </Cst>
+    </pair>
+</collisions>

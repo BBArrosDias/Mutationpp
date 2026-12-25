@@ -594,6 +594,98 @@ Config::ObjectProvider<FromCstColInt, CollisionIntegral> cst_ci("from C*");
 //==============================================================================
 
 /**
+ * Estimates \f$ Q^{1,4} \f$ or \f$ Q^{1,5} \f$ from the first three integrals of
+ * the pair, for data which stop at B* and C*.
+ *
+ * All these integrals are averages of the same cross section,
+ * \f[ Q^{1,s} = \frac{1}{(s+1)!}
+ *     \int_0^\infty \sigma(x k_B T)\, x^2 e^{-x}\, x^{s-1} dx, \f]
+ * so they cannot be chosen independently. Here, \f$ \sigma x^2 e^{-x} \f$ is
+ * replaced by the gamma distribution with the same integral, mean, and variance,
+ * which are given by \f$ Q^{1,1} \f$, \f$ Q^{1,2} \f$, and \f$ Q^{1,3} \f$. This
+ * is exact when the cross section is a power of the energy. Because the gamma
+ * distribution is positive, the matrices of the third-order electron transport
+ * systems remain positive definite. Setting both integrals equal to
+ * \f$ Q^{1,3} \f$ does not ensure this.
+ */
+class FromQ11Q12Q13ColInt : public CollisionIntegral
+{
+public:
+    FromQ11Q12Q13ColInt(CollisionIntegral::ARGS args) :
+        CollisionIntegral(args), m_is_Q15(args.kind == "Q15")
+    {
+        if (args.kind != "Q14" && args.kind != "Q15") args.xml.parseError(
+            "Cannot determine " + args.kind + " from Q11, Q12, and Q13.");
+
+        m_Q11 = args.pair.get("Q11");
+        m_Q12 = args.pair.get("Q12");
+        m_Q13 = args.pair.get("Q13");
+    }
+
+    /// Make sure required integrals were loaded
+    bool loaded() const {
+        return (m_Q11->loaded() && m_Q12->loaded() && m_Q13->loaded());
+    }
+
+    // Allow tabulation of this integral type
+    bool canTabulate() const {
+        return (m_Q11->canTabulate() &&
+                m_Q12->canTabulate() &&
+                m_Q13->canTabulate());
+    }
+
+    // Forward the getOtherParams call to the underlying integrals
+    void getOtherParams(const Thermodynamics::Thermodynamics& thermo) {
+        m_Q11->getOtherParams(thermo);
+        m_Q12->getOtherParams(thermo);
+        m_Q13->getOtherParams(thermo);
+    }
+
+private:
+
+    double compute_(double T)
+    {
+        const double Q11 = m_Q11->compute(T);
+        const double Q12 = m_Q12->compute(T);
+        const double Q13 = m_Q13->compute(T);
+
+        // Mean of the distribution and variance divided by the mean. For a
+        // constant cross section they are 3 and 1.
+        const double mean  = 3.*Q12/Q11;
+        const double scale = 4.*Q13/Q12 - mean;
+
+        const double Q14 = Q13*(mean + 2.*scale)/5.;
+        return (m_is_Q15 ? Q14*(mean + 3.*scale)/6. : Q14);
+    }
+
+    /**
+     * Returns true if the underlying integrals are the same.
+     */
+    bool isEqual(const CollisionIntegral& ci) const {
+        const FromQ11Q12Q13ColInt& compare =
+            dynamic_cast<const FromQ11Q12Q13ColInt&>(ci);
+        return (m_is_Q15 == compare.m_is_Q15 &&
+                *m_Q11 == *(compare.m_Q11) &&
+                *m_Q12 == *(compare.m_Q12) &&
+                *m_Q13 == *(compare.m_Q13));
+    }
+
+private:
+
+    const bool m_is_Q15;
+
+    SharedPtr<CollisionIntegral> m_Q11;
+    SharedPtr<CollisionIntegral> m_Q12;
+    SharedPtr<CollisionIntegral> m_Q13;
+};
+
+// Register the "from Q11-Q13" CollisionIntegral
+Config::ObjectProvider<FromQ11Q12Q13ColInt, CollisionIntegral>
+    q11_q13_ci("from Q11-Q13");
+
+//==============================================================================
+
+/**
  * Represents a collision integral which is taken as the ratio of another
  * integral.
  */
