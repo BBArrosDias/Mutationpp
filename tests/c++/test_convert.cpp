@@ -64,11 +64,11 @@ TEST_CASE("Converting thermodynamic properties of species and elements",
 
             mix.convert<Mutation::Thermodynamics::Y_TO_YE>(Ys.data(),Ye.data());
 
-            CHECK(Ys.sum() == Approx(1.0).margin(tol));
+            CHECK(Ye.sum() == Approx(1.0).margin(tol));
 
             mix.convert<Mutation::Thermodynamics::YE_TO_XE>(Ye.data(),Xe.data());
 
-            CHECK(Ys.sum() == Approx(1.0).margin(tol));
+            CHECK(Xe.sum() == Approx(1.0).margin(tol));
 
             CHECK( Xe.isApprox(Eigen::Map<const Eigen::VectorXd>(mix.getDefaultComposition(),mix.nElements())));
         )
