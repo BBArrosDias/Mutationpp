@@ -74,6 +74,9 @@ protected:
         std::string line;
         if (!std::getline(is, line) || line.substr(0,3) == "END")
             return Species();
+
+        // The columns below are those of a line without tabs
+        line = Nasa7Polynomial::expandTabs(line);
         
         // Species name
         std::string name = Utilities::String::trim(line.substr(0,18));
@@ -145,8 +148,8 @@ protected:
             std::getline(is, line);
             
             // Do we need this species?
-            iter = species_names.find(
-                Utilities::String::trim(line.substr(0,18)));
+            iter = species_names.find(Utilities::String::trim(
+                Nasa7Polynomial::expandTabs(line).substr(0,18)));
             if (iter == species_names.end()) {
                 // No, skip remaining lines
                 std::getline(is, line);

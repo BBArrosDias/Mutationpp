@@ -25,7 +25,11 @@
  * <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <string>
 
 #include "Nasa7Polynomial.h"
 #include "Utilities.h"
@@ -34,6 +38,62 @@ using namespace std;
 
 namespace Mutation {
     namespace Thermodynamics {
+
+namespace {
+
+/**
+ * Returns the columns of a line from start, counted from zero, over the given
+ * width. A line which ends before them gives what is there.
+ */
+std::string columns(
+    const std::string& line, const std::size_t start, const std::size_t width)
+{
+    return (start < line.size() ? line.substr(start, width) : std::string());
+}
+
+/**
+ * Reads a coefficient as a Fortran formatted read does, which is what defines
+ * the NASA-7 format. Blanks are ignored, the exponent may be written with D
+ * and its letter may be missing: 1.5D+01, 1.5E 01 and 1.5+01 are all 15.
+ */
+double fortranReal(const std::string& field)
+{
+    std::string number;
+    for (std::size_t i = 0; i < field.size(); ++i) {
+        const char c = field[i];
+        if (c != ' ' && c != '\t')
+            number += (c == 'D' || c == 'd' ? 'E' : c);
+    }
+
+    // A sign inside the mantissa starts an exponent without its letter
+    for (std::size_t i = 1; i < number.size(); ++i) {
+        if (number[i] == 'E' || number[i] == 'e')
+            break;
+        if (number[i] == '+' || number[i] == '-') {
+            number.insert(i, 1, 'E');
+            break;
+        }
+    }
+
+    return std::atof(number.c_str());
+}
+
+} // anonymous namespace
+
+std::string Nasa7Polynomial::expandTabs(const std::string& line)
+{
+    if (line.find('\t') == std::string::npos)
+        return line;
+
+    std::string expanded;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '\t')
+            expanded.append(8 - expanded.size() % 8, ' ');
+        else
+            expanded += line[i];
+    }
+    return expanded;
+}
 
 Nasa7Polynomial::Nasa7Polynomial(const Nasa7Polynomial &to_copy)
 {
@@ -104,6 +164,32 @@ void Nasa7Polynomial::gibbs(const double *const p_params, double &g) const
         mp_coefficients[index][6];
 }
 
+void Nasa7Polynomial::setConstantCpRange()
+{
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double T = mp_tbounds[2];
+    
+    // An entry whose temperature limits cannot be used keeps its polynomials
+    mp_tbounds[3] = infinity;
+    if (!(T > mp_tbounds[0]))
+        return;
+    
+    double params[7], cp, h, s;
+    computeParams(T, params, CP);
+    this->cp(params, cp);
+    computeParams(T, params, ENTHALPY);
+    enthalpy(params, h);
+    computeParams(T, params, ENTROPY);
+    entropy(params, s);
+    
+    // Cp/Ru = a1, H/Ru/T = a1 + a6/T, S/Ru = a1 ln(T) + a7
+    std::fill(mp_coefficients[2], mp_coefficients[2]+m_nc, 0.0);
+    mp_coefficients[2][0] = cp;
+    mp_coefficients[2][5] = (h - cp) * T;
+    mp_coefficients[2][6] = s - cp * std::log(T);
+    mp_tbounds[3] = T;
+}
+
 void Nasa7Polynomial::computeParams(const double &T, double *const params, 
     const ThermoFunction func)
 {
@@ -148,41 +234,51 @@ void Nasa7Polynomial::computeParams(const double &T, double *const params,
     }
 }
 
+void Nasa7Polynomial::useSinglePolynomial()
+{
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double* const p_lower = mp_coefficients[0];
+    const double* const p_upper = mp_coefficients[1];
+    const bool no_lower = (std::count(p_lower, p_lower+m_nc, 0.0) == m_nc);
+    const bool no_upper = (std::count(p_upper, p_upper+m_nc, 0.0) == m_nc);
+
+    // The common temperature of such an entry says nothing. It may equal the
+    // low or the high temperature or lie between them.
+    if (no_upper && !no_lower)
+        mp_tbounds[1] = infinity;
+    else if (no_lower && !no_upper)
+        mp_tbounds[1] = -infinity;
+}
+
 std::istream &operator>>(istream &in, Nasa7Polynomial &n7)
 {
-    // Read the first line and extract the temperature limits
-    char temp[100];
-    in.get(temp, 49);
-    in.get(temp, 10); n7.mp_tbounds[0] = atof(temp);
-    in.get(temp, 10); n7.mp_tbounds[2] = atof(temp);
-    in.get(temp, 10); n7.mp_tbounds[1] = atof(temp);
-    in.getline(temp, 100);
-    
-    // Second line
-    for (int i = 0; i < 5; ++i) {
-        in.get(temp, 16); 
-        n7.mp_coefficients[1][i] = atof(temp);
+    // An entry has four lines
+    std::string line[4];
+    for (int i = 0; i < 4; ++i) {
+        std::getline(in, line[i]);
+        line[i] = Nasa7Polynomial::expandTabs(line[i]);
     }
-    in.getline(temp, 100);
-    
-    // Third line
-    for (int i = 5; i < 7; ++i) {
-        in.get(temp, 16); 
-        n7.mp_coefficients[1][i] = atof(temp);
+
+    // First line: the low, high and common temperature in columns 46-55,
+    // 56-65 and 66-75
+    n7.mp_tbounds[0] = atof(columns(line[0], 45, 10).c_str());
+    n7.mp_tbounds[2] = atof(columns(line[0], 55, 10).c_str());
+    n7.mp_tbounds[1] = atof(columns(line[0], 65, 10).c_str());
+
+    // Next lines: seven coefficients of the upper range and then seven of the
+    // lower range, five on a line in fields of 15 columns
+    for (int i = 0; i < 14; ++i) {
+        const double coefficient =
+            fortranReal(columns(line[1 + i/5], 15*(i%5), 15));
+        if (i < 7)
+            n7.mp_coefficients[1][i] = coefficient;
+        else
+            n7.mp_coefficients[0][i-7] = coefficient;
     }
-    for (int i = 0; i < 3; ++i) {
-        in.get(temp, 16); 
-        n7.mp_coefficients[0][i] = atof(temp);
-    }
-    in.getline(temp, 100);
-    
-    // Fourth line
-    for (int i = 3; i < 7; ++i) {
-        in.get(temp, 16);
-        n7.mp_coefficients[0][i] = atof(temp);
-    }
-    in.getline(temp, 100);
-    
+
+    n7.useSinglePolynomial();
+    n7.setConstantCpRange();
+
     return in;
 }
 

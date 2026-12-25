@@ -21,9 +21,12 @@
 
 #include "mutation++.h"
 #include "Configuration.h"
+#include "Nasa7Polynomial.h"
 #include "TestMacros.h"
 #include <catch.hpp>
 #include <Eigen/Dense>
+
+#include <sstream>
 
 using namespace Mutation;
 using namespace Mutation::Thermodynamics;
@@ -246,4 +249,449 @@ TEST_CASE("Loading RRHO thermodynamic database", "[thermodynamics][loading]")
     checkThermoDBLoad(db, DEFAULTS | AIR5);
 }
 
+/**
+ * Checks that a species without RRHO data is reported as missing, as a species
+ * that is not in the database at all, and that the database can be destroyed.
+ */
+TEST_CASE("RRHO databases report species without data as missing",
+        "[thermodynamics][loading]"
+)
+{
+    for (const char* name : {"RRHO", "RRHO-Direct", "RRHO-Hermite"}) {
+        INFO("Database: " << name);
+        // species.xml lists H2O2 and C2H6O without RRHO data and XY9 not at all
+        for (const char* list : {"N2 H2O2", "N2 C2H6O", "N2 XY9"}) {
+            std::unique_ptr<ThermoDB> db(
+                Utilities::Config::Factory<ThermoDB>::create(name, 0));
+            CHECK_FALSE(db->load(std::string(list)));
+        }
+
+        MixtureOptions options;
+        options.setSpeciesDescriptor("N2 H2O2");
+        options.setThermodynamicDatabase(name);
+        options.setStateModel("ChemNonEq1T");
+        CHECK_THROWS_AS(Mixture(options), InvalidInputError);
+
+        // A rule selects the species that have data
+        std::unique_ptr<ThermoDB> db(
+            Utilities::Config::Factory<ThermoDB>::create(name, 0));
+        REQUIRE(db->load(std::string("{gases with H, O}")));
+        const size_t n = db->species().size();
+        CHECK(n >= 5);
+        std::vector<double> cp(n);
+        db->cp(1000.0, 1000.0, 1000.0, 1000.0, 1000.0, cp.data(), NULL, NULL, NULL, NULL);
+        for (size_t i = 0; i < n; ++i) {
+            CHECK(db->species()[i].name() != "H2O2");
+            CHECK(cp[i] >= 2.5);
+            CHECK(cp[i] < 20.0);
+        }
+    }
+}
+
+/**
+ * Checks that the whole upper temperature of a NASA-9 range is read. It has
+ * three decimals. With two, liquid bromine could not be loaded, and four solids
+ * ended below the temperature at which the data of their liquids start.
+ */
+TEST_CASE("NASA-9 ranges end at the temperature given in the database",
+        "[thermodynamics][loading]"
+)
+{
+    std::unique_ptr<ThermoDB> db(
+        Utilities::Config::Factory<ThermoDB>::create("NASA-9", 0));
+    REQUIRE(db->load(std::string(
+        "Br2 Br2(cr) Br2(L) Cd(cr) Cd(L) In(cr) In(L) Sn(cr) Sn(L) CuS(cr)")));
+    const size_t n = db->species().size();
+    REQUIRE(n == 10);
+    auto index = [&](const std::string& name) {
+        size_t i = 0;
+        while (i < n && db->species()[i].name() != name) ++i;
+        REQUIRE(i < n);
+        return i;
+    };
+    auto valid = [&](const std::string& name, double t) {
+        return db->speciesThermoValidAtT(index(name), t);
+    };
+
+    // Liquid bromine has a fit from 265.9 to 332.503 K and a constant heat
+    // capacity from there to 6000 K. Independent evaluation of the fit at
+    // 300 K from data/thermo/nasa9.dat (40267651) with 50 digits.
+    std::vector<double> cp(n), h(n), s(n);
+    db->cp(300.0, 300.0, 300.0, 300.0, 300.0, cp.data(), NULL, NULL, NULL, NULL);
+    db->enthalpy(300.0, 300.0, 300.0, 300.0, 300.0, h.data(), NULL, NULL, NULL, NULL, NULL);
+    db->entropy(300.0, 300.0, 300.0, 300.0, 300.0, ONEATM, s.data(), NULL, NULL, NULL, NULL);
+    const size_t br = index("Br2(L)");
+    CHECK(std::abs(cp[br]-9.095357630444) < 2.0e-11);
+    CHECK(std::abs(h[br]-0.0561095832579) < 2.0e-11);
+    CHECK(std::abs(s[br]-18.36283342008) < 2.0e-11);
+    db->cp(1000.0, 1000.0, 1000.0, 1000.0, 1000.0, cp.data(), NULL, NULL, NULL, NULL);
+    CHECK(cp[br] == 9.056697268);
+    CHECK(valid("Br2(cr)", 265.9));
+    CHECK_FALSE(valid("Br2(L)", 265.9));
+    CHECK(valid("Br2(L)", 265.901));
+    CHECK(valid("Br2(L)", 332.503));
+    CHECK(valid("Br2(L)", 6000.0));
+
+    // At the melting point the data of the solid end and those of the liquid
+    // start. Either the one or the other is valid at any temperature near it.
+    struct Metal { const char* solid; const char* liquid; double melting; };
+    for (const Metal& metal : {Metal {"Cd(cr)", "Cd(L)", 594.258},
+            Metal {"In(cr)", "In(L)", 429.784}, Metal {"Sn(cr)", "Sn(L)", 505.118}}) {
+        for (double dt : {-0.009, -0.005, -0.001, 0.0}) {
+            INFO(metal.solid << " at " << metal.melting + dt << " K");
+            CHECK(valid(metal.solid, metal.melting + dt));
+            CHECK_FALSE(valid(metal.liquid, metal.melting + dt));
+        }
+        for (double dt : {0.001, 0.01, 1.0}) {
+            INFO(metal.liquid << " at " << metal.melting + dt << " K");
+            CHECK_FALSE(valid(metal.solid, metal.melting + dt));
+            CHECK(valid(metal.liquid, metal.melting + dt));
+        }
+    }
+    CHECK(valid("CuS(cr)", 717.824));
+    CHECK_FALSE(valid("CuS(cr)", 717.825));
+}
+
+namespace {
+
+/**
+ * A NASA-7 entry made of its first line and the 14 coefficient fields of 15
+ * columns each, seven of the upper range and then seven of the lower range.
+ */
+Nasa7Polynomial readNasa7Entry(
+    const std::string& first, const std::vector<std::string>& fields)
+{
+    REQUIRE(fields.size() == 14);
+    std::string entry = first + "\n";
+    const char* const zero = " 0.00000000E+00";
+    for (int line = 0; line < 3; ++line) {
+        for (int i = 5*line; i < 5*line + 5; ++i) {
+            const std::string field = (i < 14 ? fields[i] : zero);
+            REQUIRE(field.size() == 15);
+            entry += field;
+        }
+        entry += "    " + std::to_string(line+2) + "\n";
+    }
+    std::istringstream stream(entry);
+    Nasa7Polynomial polynomial;
+    stream >> polynomial;
+    return polynomial;
+}
+
+/// The first line of an entry with the three temperatures in their columns.
+std::string nasa7FirstLine(
+    const std::string& low, const std::string& high, const std::string& common)
+{
+    REQUIRE(low.size() == 10);
+    REQUIRE(high.size() == 10);
+    REQUIRE(common.size() == 8);
+    return "TEST              t 1/00X   1    0    0    0G" + low + high +
+        common + "      1";
+}
+
+/// Fields with one value in the first place of the upper and lower range.
+std::vector<std::string> nasa7Fields(
+    const std::string& upper, const std::string& lower)
+{
+    std::vector<std::string> fields(14, " 0.00000000E+00");
+    fields[0] = upper;
+    fields[7] = lower;
+    return fields;
+}
+
+double nasa7Cp(const Nasa7Polynomial& polynomial, const double T)
+{
+    double params[8], cp;
+    Nasa7Polynomial::computeParams(T, params, Nasa7Polynomial::CP);
+    polynomial.cp(params, cp);
+    return cp;
+}
+
+} // anonymous namespace
+
+TEST_CASE("NASA-7 coefficients are read as Fortran writes them",
+        "[thermodynamics][loading][nasa7]"
+)
+{
+    // The same number in the forms that a Fortran formatted read accepts
+    const char* const forms[] = {
+        " 2.50000000E+00", " 0.25000000E+01", " 0.25000000D+01",
+        " 0.25000000d+01", " 0.25000000E 01", " 0.250000000+01",
+        " 25.0000000E-01", " 25.0000000D-01", " 25.00000000-01",
+        "            2.5", " 2.5           "
+    };
+    const std::string first =
+        nasa7FirstLine("   200.000", "  6000.000", " 1000.  ");
+    for (const char* const form : forms) {
+        INFO("field \"" << form << "\"");
+        const Nasa7Polynomial upper =
+            readNasa7Entry(first, nasa7Fields(form, " 3.50000000E+00"));
+        CHECK(nasa7Cp(upper, 2000.0) == 2.5);
+        CHECK(nasa7Cp(upper, 500.0) == 3.5);
+        const Nasa7Polynomial lower =
+            readNasa7Entry(first, nasa7Fields(" 3.50000000E+00", form));
+        CHECK(nasa7Cp(lower, 2000.0) == 3.5);
+        CHECK(nasa7Cp(lower, 500.0) == 2.5);
+    }
+    const Nasa7Polynomial negative = readNasa7Entry(
+        first, nasa7Fields("-0.25000000D-01", "-0.25000000E 01"));
+    CHECK(nasa7Cp(negative, 2000.0) == -0.025);
+    CHECK(nasa7Cp(negative, 500.0) == -2.5);
+
+    // Three entries of data/thermo/nasa7.dat (40267651) that use these forms:
+    // D, a blank after E, and no letter. Independent evaluation of their
+    // coefficients with 50 digits.
+    std::unique_ptr<ThermoDB> db(
+        Utilities::Config::Factory<ThermoDB>::create("NASA-7", 0));
+    REQUIRE(db->load(SpeciesListDescriptor(
+        "\"C3H5 SYMMETRIC\" CHCLF \"SB(l) REF ELEMENT\"")));
+    const size_t n = db->species().size();
+    REQUIRE(n == 3);
+    struct Value { const char* name; double T, cp, h, s; };
+    const Value values[] = {
+        {"C3H5 SYMMETRIC", 600.0, 12.5996749504, 37.97701419515, 38.13907883778},
+        {"C3H5 SYMMETRIC", 2000.0, 19.860883024, 23.46644766347, 58.04830144051},
+        {"CHCLF", 500.0, 7.29714745625, -17.41140349521, 37.23222642639},
+        {"CHCLF", 2000.0, 9.5351225856, 2.26159881712, 49.12270219907},
+        {"SB(l) REF ELEMENT", 1500.0, 3.774153183176, 4.429640856488, 13.63930232551}
+    };
+    std::vector<double> cp(n), h(n), s(n);
+    for (const Value& value : values) {
+        size_t i = 0;
+        while (i < n && db->species()[i].name() != value.name) ++i;
+        REQUIRE(i < n);
+        const double T = value.T;
+        INFO(value.name << " at " << T << " K");
+        db->cp(T, T, T, T, T, cp.data(), NULL, NULL, NULL, NULL);
+        db->enthalpy(T, T, T, T, T, h.data(), NULL, NULL, NULL, NULL, NULL);
+        db->entropy(T, T, T, T, T, ONEATM, s.data(), NULL, NULL, NULL, NULL);
+        CHECK(std::abs(cp[i]-value.cp) < 2.0e-11);
+        CHECK(std::abs(h[i]-value.h) < 2.0e-11);
+        CHECK(std::abs(s[i]-value.s) < 2.0e-11);
+    }
+
+    // The two polynomials of a gas meet at its common temperature
+    for (size_t i = 0; i < n; ++i) {
+        if (db->species()[i].phase() != GAS) continue;
+        INFO(db->species()[i].name());
+        db->cp(999.999, 999.999, 999.999, 999.999, 999.999, cp.data(), NULL, NULL, NULL, NULL);
+        const double below = cp[i];
+        db->cp(1000.0, 1000.0, 1000.0, 1000.0, 1000.0, cp.data(), NULL, NULL, NULL, NULL);
+        CHECK(std::abs(below - cp[i]) < 1.0e-4*cp[i]);
+    }
+}
+
+TEST_CASE("NASA-7 temperature limits are read from their columns",
+        "[thermodynamics][loading][nasa7]"
+)
+{
+    // Low, high and common temperature in columns 46-55, 56-65 and 66-75
+    const std::vector<std::string> fields =
+        nasa7Fields(" 2.50000000E+00", " 3.50000000E+00");
+    const Nasa7Polynomial gas = readNasa7Entry(
+        nasa7FirstLine("   200.000", "  6000.000", " 1000.  "), fields);
+    CHECK(gas.minT() == 200.0);
+    CHECK(gas.maxT() == 6000.0);
+    CHECK(gas.tRange(999.0) == 0);
+    CHECK(gas.tRange(1000.0) == 1);
+
+    // A low temperature from 1000 K on keeps its first digit
+    const Nasa7Polynomial liquid = readNasa7Entry(
+        nasa7FirstLine("  3680.000", "  6000.000", " 3680.  "), fields);
+    CHECK(liquid.minT() == 3680.0);
+    CHECK(liquid.maxT() == 6000.0);
+    CHECK(liquid.tRange(3680.0) == 1);
+    const Nasa7Polynomial wide = readNasa7Entry(
+        nasa7FirstLine(" 12345.678", " 20000.000", "15000.00"), fields);
+    CHECK(wide.minT() == 12345.678);
+    CHECK(wide.maxT() == 20000.0);
+    CHECK(wide.tRange(14999.0) == 0);
+    CHECK(wide.tRange(15000.0) == 1);
+
+    // The common temperature has columns 66-73. The two columns after it
+    // are read as well, as before: some entries write it one place later.
+    const Nasa7Polynomial late = readNasa7Entry(
+        "TEST              t 1/00X   1    0    0    0G   265.900   332.503"
+        "  300.503     1", fields);
+    CHECK(late.tRange(300.502) == 0);
+    CHECK(late.tRange(300.503) == 1);
+
+    // Text after the common temperature does not belong to it
+    const Nasa7Polynomial fifth = readNasa7Entry(
+        "TEST              t 1/00X   1    0    0    0G   200.000  6000.000"
+        " 1000.  CL  1 1", fields);
+    CHECK(fifth.tRange(999.0) == 0);
+    CHECK(fifth.tRange(1000.0) == 1);
+    const Nasa7Polynomial digit = readNasa7Entry(
+        "TEST              t 1/00X   1    0    0    0G   200.000  6000.000"
+        " 1000.  3     1", fields);
+    CHECK(digit.tRange(999.9) == 0);
+    CHECK(digit.tRange(1000.0) == 1);
+
+    // A tab stands for blanks up to the next multiple of eight columns, as
+    // in the line of liquid sulfur
+    const Nasa7Polynomial tabs = readNasa7Entry(
+        "S(L) REF ELEMENT  J 9/77S  1.\t 00   00   0L\t388.360  5000.000"
+        " 1000.        1", fields);
+    CHECK(tabs.minT() == 388.36);
+    CHECK(tabs.maxT() == 5000.0);
+    CHECK(tabs.tRange(999.0) == 0);
+    CHECK(tabs.tRange(1000.0) == 1);
+    CHECK(Nasa7Polynomial::expandTabs("\tA") == "        A");
+    CHECK(Nasa7Polynomial::expandTabs("1234567\tA") == "1234567 A");
+    CHECK(Nasa7Polynomial::expandTabs("12345678\tA") == "12345678        A");
+    CHECK(Nasa7Polynomial::expandTabs("no tabs") == "no tabs");
+
+    // Entries of data/thermo/nasa7.dat whose data start at 1000 K or above
+    std::unique_ptr<ThermoDB> db(
+        Utilities::Config::Factory<ThermoDB>::create("NASA-7", 0));
+    REQUIRE(db->load(SpeciesListDescriptor(
+        "W(L) AL2O3(L) \"S(L) REF ELEMENT\"")));
+    const size_t n = db->species().size();
+    REQUIRE(n == 3);
+    auto index = [&](const std::string& name) {
+        size_t i = 0;
+        while (i < n && db->species()[i].name() != name) ++i;
+        REQUIRE(i < n);
+        return i;
+    };
+    auto valid = [&](const std::string& name, double t) {
+        return db->speciesThermoValidAtT(index(name), t);
+    };
+    for (double t : {681.0, 2000.0, 3679.0, 6001.0})
+        CHECK_FALSE(valid("W(L)", t));
+    for (double t : {3681.0, 5000.0, 6000.0})
+        CHECK(valid("W(L)", t));
+    for (double t : {328.0, 1500.0, 2326.0})
+        CHECK_FALSE(valid("AL2O3(L)", t));
+    CHECK(valid("AL2O3(L)", 2328.0));
+
+    // Liquid sulfur, whose line has the tabs: 388.36 to 5000 K, with a
+    // constant heat capacity above. Independent evaluation with 50 digits.
+    const size_t sulfur = index("S(L) REF ELEMENT");
+    CHECK(db->species()[sulfur].phase() == LIQUID);
+    for (double t : {300.0, 388.3, 5001.0, 8000.0})
+        CHECK_FALSE(valid("S(L) REF ELEMENT", t));
+    for (double t : {388.4, 1000.0, 5000.0})
+        CHECK(valid("S(L) REF ELEMENT", t));
+    struct Value { double T, cp, h, s; };
+    std::vector<double> cp(n), h(n), s(n);
+    for (const Value& value : {
+            Value {500.0, 4.5723975, 1.9917782125, 6.362089649765},
+            Value {1000.0, 3.7920187579, 3.003112157047, 9.177042456497},
+            Value {5000.0, 3.7965208875, 3.655689874167, 15.32774957555},
+            Value {8000.0, 3.7965208875, 3.708501504167, 17.11212817119}}) {
+        const double T = value.T;
+        INFO("S(L) at " << T << " K");
+        db->cp(T, T, T, T, T, cp.data(), NULL, NULL, NULL, NULL);
+        db->enthalpy(T, T, T, T, T, h.data(), NULL, NULL, NULL, NULL, NULL);
+        db->entropy(T, T, T, T, T, ONEATM, s.data(), NULL, NULL, NULL, NULL);
+        CHECK(std::abs(cp[sulfur]-value.cp) < 2.0e-11);
+        CHECK(std::abs(h[sulfur]-value.h) < 2.0e-11);
+        CHECK(std::abs(s[sulfur]-value.s) < 2.0e-11);
+    }
+}
+
+TEST_CASE("NASA-7 entries with one polynomial use it in their whole range",
+        "[thermodynamics][loading][nasa7]"
+)
+{
+    const char* const zero = " 0.00000000E+00";
+    const char* const one = " 3.50000000E+00";
+    // The common temperature of such an entry equals its low or its high
+    // temperature or lies between them
+    for (const char* const common : {"  200.  ", "  923.  ", "  922.  ", "  500.  ", " 1000.  "}) {
+        INFO("common temperature \"" << common << "\"");
+        const std::string first =
+            nasa7FirstLine("   200.000", "   923.000", common);
+        const Nasa7Polynomial lower =
+            readNasa7Entry(first, nasa7Fields(zero, one));
+        const Nasa7Polynomial upper =
+            readNasa7Entry(first, nasa7Fields(one, zero));
+        for (double T : {200.0, 300.0, 500.0, 922.5, 923.0}) {
+            CHECK(lower.tRange(T) == 0);
+            CHECK(nasa7Cp(lower, T) == 3.5);
+            CHECK(upper.tRange(T) == 1);
+            CHECK(nasa7Cp(upper, T) == 3.5);
+        }
+        // The heat capacity stays constant above the end of the data
+        CHECK(lower.tRange(924.0) == 2);
+        CHECK(nasa7Cp(lower, 2000.0) == 3.5);
+        CHECK(nasa7Cp(upper, 2000.0) == 3.5);
+    }
+
+    // Two polynomials keep their common temperature
+    const Nasa7Polynomial two = readNasa7Entry(
+        nasa7FirstLine("   200.000", "   923.000", "  500.  "),
+        nasa7Fields(" 2.50000000E+00", one));
+    CHECK(nasa7Cp(two, 499.0) == 3.5);
+    CHECK(nasa7Cp(two, 500.0) == 2.5);
+
+    // Solids of data/thermo/nasa7.dat (40267651) with their polynomial in the
+    // place of the lower one and a common temperature equal to the low one
+    // (Mg, K) or just below the high one (Na: 371 and 371.01 K). Independent
+    // evaluation with 50 digits.
+    std::unique_ptr<ThermoDB> db(
+        Utilities::Config::Factory<ThermoDB>::create("NASA-7", 0));
+    REQUIRE(db->load(SpeciesListDescriptor("\"Mg(cr)REF ELEMENT\" "
+        "\"K(cr) REF ELEMENT\" \"Na(cr) REF ELEME\"")));
+    const size_t n = db->species().size();
+    REQUIRE(n == 3);
+    struct Value { const char* name; double T, cp, h, s; };
+    const Value values[] = {
+        {"Mg(cr)REF ELEMENT", 500.0, 3.277709448125, 1.269246832417, 5.531985683794},
+        {"K(cr) REF ELEMENT", 300.0, 3.570130511, 0.02198451691667, 7.801224127729},
+        {"Na(cr) REF ELEME", 371.005, 3.789280777619, 0.7003056218822, 6.948036052513}
+    };
+    std::vector<double> cp(n), h(n), s(n);
+    for (const Value& value : values) {
+        size_t i = 0;
+        while (i < n && db->species()[i].name() != value.name) ++i;
+        REQUIRE(i < n);
+        const double T = value.T;
+        INFO(value.name << " at " << T << " K");
+        CHECK(db->speciesThermoValidAtT(i, T));
+        db->cp(T, T, T, T, T, cp.data(), NULL, NULL, NULL, NULL);
+        db->enthalpy(T, T, T, T, T, h.data(), NULL, NULL, NULL, NULL, NULL);
+        db->entropy(T, T, T, T, T, ONEATM, s.data(), NULL, NULL, NULL, NULL);
+        CHECK(std::abs(cp[i]-value.cp) < 2.0e-11);
+        CHECK(std::abs(h[i]-value.h) < 2.0e-11);
+        CHECK(std::abs(s[i]-value.s) < 2.0e-11);
+    }
+}
+
+TEST_CASE("NASA-7 species have a heat capacity wherever they are valid",
+        "[thermodynamics][loading][nasa7]"
+)
+{
+    std::string elements;
+    for (const Element& element : Element::database())
+        elements += (elements.empty() ? "" : ", ") + element.name();
+    std::unique_ptr<ThermoDB> db(
+        Utilities::Config::Factory<ThermoDB>::create("NASA-7", 0));
+    REQUIRE(db->load(SpeciesListDescriptor("{all with " + elements + "}")));
+    const size_t n = db->species().size();
+    REQUIRE(n == 2155);
+
+    // A heat capacity of exactly zero is a polynomial that is not there
+    std::vector<double> cp(n);
+    std::vector<bool> valid(n, false), zero(n, false);
+    for (double T = 100.0; T < 6001.0; T *= 1.01) {
+        db->cp(T, T, T, T, T, cp.data(), NULL, NULL, NULL, NULL);
+        for (size_t i = 0; i < n; ++i) {
+            if (!db->speciesThermoValidAtT(i, T)) continue;
+            valid[i] = true;
+            if (cp[i] == 0.0) zero[i] = true;
+        }
+    }
+    std::string never, empty;
+    for (size_t i = 0; i < n; ++i) {
+        if (!valid[i]) never += db->species()[i].name() + "; ";
+        if (zero[i]) empty += db->species()[i].name() + "; ";
+    }
+    INFO("never valid: " << never);
+    INFO("zero heat capacity: " << empty);
+    CHECK(never.empty());
+    CHECK(empty.empty());
+}
 

@@ -29,6 +29,7 @@
 #ifndef NASA_7_POLYNOMIAL_H
 #define NASA_7_POLYNOMIAL_H
 
+#include <string>
 #include <iostream>
 
 namespace Mutation {
@@ -102,9 +103,10 @@ protected:
  * Represents a set of NASA 7-coefficient polynomials for computing
  * thermodynamic properties of pure substances.  The object consists of two 
  * polynomials that are defined for two separate but connected temperature 
- * ranges.
+ * ranges. Above them Cp keeps its value at the end of the data, which a third
+ * set of coefficients describes. The polynomials diverge there.
  */
-class Nasa7Polynomial : public NasaPolynomial<2,7>
+class Nasa7Polynomial : public NasaPolynomial<3,7>
 {
 public:
     
@@ -112,6 +114,22 @@ public:
      * Default constructor. Initializes all data members to 0.
      */
     Nasa7Polynomial() { };
+    
+    /**
+     * Returns the end of the polynomials. Cp is constant above it.
+     */
+    double maxT() const {
+        return mp_tbounds[2];
+    }
+    
+    /**
+     * Returns 0 or 1 for the two polynomials and 2 above their end.
+     */
+    int tRange(double T) const
+    {
+        if (T > mp_tbounds[3]) return 2;
+        return (T < mp_tbounds[1] ? 0 : 1);
+    }
     
     /**
      * Copy constructor.
@@ -192,7 +210,27 @@ public:
     static void computeParams(const double &T, double *const params, 
                               const ThermoFunction func);
 
+    /**
+     * Returns the line with each tab replaced by blanks up to the next
+     * multiple of eight columns. The NASA-7 format has fixed columns.
+     */
+    static std::string expandTabs(const std::string& line);
+
     friend std::istream &operator>>(std::istream &in, Nasa7Polynomial &n7);
+
+private:
+
+    /**
+     * Makes the one polynomial of an entry hold for its whole range. Such an
+     * entry has zeros in the place of the other polynomial.
+     */
+    void useSinglePolynomial();
+
+    /**
+     * Fills the third set of coefficients, continuing Cp, H and S from the end
+     * of the data. Sets mp_tbounds[3], above which they are used.
+     */
+    void setConstantCpRange();
 
 };
 
