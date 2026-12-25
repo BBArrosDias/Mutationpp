@@ -25,8 +25,10 @@
  * <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include "Nasa9Polynomial.h"
 #include "Utilities.h"
@@ -38,11 +40,11 @@ namespace Mutation {
 namespace Thermodynamics {
 
 Nasa9Polynomial::Nasa9Polynomial()
-    : m_nr(0), m_nc(0), mp_coefficients(NULL), mp_tbounds(NULL)
+    : m_nr(0), m_nc(0), m_tmax(0.0), mp_coefficients(NULL), mp_tbounds(NULL)
 { }
 
 Nasa9Polynomial::Nasa9Polynomial(const Nasa9Polynomial& to_copy)
-    : m_nr(to_copy.m_nr), m_nc(to_copy.m_nc), 
+    : m_nr(to_copy.m_nr), m_nc(to_copy.m_nc), m_tmax(to_copy.m_tmax),
       mp_coefficients(
         to_copy.mp_coefficients != NULL ? new double* [m_nr] : NULL), 
       mp_tbounds(
@@ -181,6 +183,30 @@ int Nasa9Polynomial::tRange(double T) const
     return (m_nr-1);
 }
 
+void Nasa9Polynomial::setConstantCpRange()
+{
+    const int last = m_nr - 1;
+    m_tmax = mp_tbounds[last];
+    
+    // The last fit holds up to and including this temperature
+    const double T = m_tmax;
+    mp_tbounds[last] = std::nextafter(T, std::numeric_limits<double>::infinity());
+    mp_tbounds[last+1] = std::numeric_limits<double>::infinity();
+    
+    double params[8], cp, h, s;
+    computeParams(T, params, CP);
+    this->cp(params, cp);
+    computeParams(T, params, ENTHALPY);
+    enthalpy(params, h);
+    computeParams(T, params, ENTROPY);
+    entropy(params, s);
+    
+    std::fill(mp_coefficients[last], mp_coefficients[last]+m_nc, 0.0);
+    mp_coefficients[last][2] = cp;
+    mp_coefficients[last][7] = (h - cp) * T;
+    mp_coefficients[last][8] = s - cp * std::log(T);
+}
+
 std::istream& operator >> (std::istream& in, Nasa9Polynomial& n9)
 {
     string line;
@@ -202,7 +228,7 @@ std::istream& operator >> (std::istream& in, Nasa9Polynomial& n9)
     // 53-65  F13.7       Molecular weight
     // 66-80  F15.5       Heat of formation at 298.15 K, J/mol
     getline(in, line);
-    n9.m_nr = atoi(line.substr(0,2).c_str());
+    const int nfits = atoi(line.substr(0,2).c_str());
     
     // Allocate the storage (clean up storage first if already allocated)
     n9.m_nc = 9;
@@ -210,29 +236,31 @@ std::istream& operator >> (std::istream& in, Nasa9Polynomial& n9)
     if (n9.mp_tbounds != NULL)
         delete [] n9.mp_tbounds;
         
-    n9.mp_tbounds = new double [n9.m_nr+1];
-    
     if (n9.mp_coefficients != NULL) {
         for (int i = 0; i < n9.m_nr; ++i)
             delete [] n9.mp_coefficients[i];
         delete [] n9.mp_coefficients;
     }
     
+    // One more range for constant Cp above the fits
+    n9.m_nr = (nfits > 0 ? nfits + 1 : 0);
+    n9.mp_tbounds = new double [n9.m_nr+1];
+    
     n9.mp_coefficients = new double* [n9.m_nr];
     for (int i = 0; i < n9.m_nr; ++i)
         n9.mp_coefficients[i] = new double [n9.m_nc];
     
     // Read in the polynomial for each temperature range
-    for (int i = 0; i < n9.m_nr; ++i) {
+    for (int i = 0; i < nfits; ++i) {
         // Third line contains:
         // cols   format      value
-        // 2-21   2F11.3      Temperature range
+        // 1-22   2F11.3      Temperature range
         // 23     I1          Number of coefficients for Cp(T)/R 
         // 24-63  8F5.1       T exponents in empirical equation for Cp(T)/R 
         // 66-80  F15.3       [H(298.15) – H(0)], J/mol
         getline(in, line);
         double t1 = atof(line.substr( 1,10).c_str()); // T_{1,i}
-        double t2 = atof(line.substr(11,10).c_str()); // T_{2,i}
+        double t2 = atof(line.substr(11,11).c_str()); // T_{2,i}
         
         if (t2 <= t1) {
             throw InvalidInputError("NASA-9 polynomial", name)
@@ -311,6 +339,9 @@ std::istream& operator >> (std::istream& in, Nasa9Polynomial& n9)
 //            cout << "a" << j << ": " << n9.mp_coefficients[i][j] << endl; 
 //    }
 
+    if (nfits > 0)
+        n9.setConstantCpRange();
+
     return in;
 }
 
@@ -319,6 +350,7 @@ void swap(Nasa9Polynomial& left, Nasa9Polynomial& right)
     using std::swap;
     swap(left.m_nr, right.m_nr);
     swap(left.m_nc, right.m_nc);
+    swap(left.m_tmax, right.m_tmax);
     swap(left.mp_coefficients, right.mp_coefficients);
     swap(left.mp_tbounds, right.mp_tbounds);
 }

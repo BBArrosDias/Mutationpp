@@ -36,6 +36,10 @@ namespace Mutation {
 /**
  * Implements the NASA 9-coefficient polynomial model for a single species
  * thermodynamic properties.
+ *
+ * The fits grow with powers of T up to four and diverge soon after the end of
+ * their last temperature range.  Therefore, Cp keeps the value from that end at
+ * all higher temperatures.
  */
 class Nasa9Polynomial
 {
@@ -67,8 +71,9 @@ public:
         return mp_tbounds[0];
     }
     
+    /// End of the last fit
     double maxT() const {
-        return mp_tbounds[m_nr];
+        return m_tmax;
     }
     
     /**
@@ -144,8 +149,15 @@ private:
      */
     int tRange(double T) const;
 
-    int m_nr;
+    /**
+     * Fills the last range, which has constant Cp and continues the fits without
+     * a jump in Cp, H, or S.
+     */
+    void setConstantCpRange();
+
+    int m_nr; // the ranges of the fits and one with constant Cp
     int m_nc;
+    double m_tmax;
 
     double **mp_coefficients;
     double *mp_tbounds;
