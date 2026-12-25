@@ -70,8 +70,15 @@ public:
 
         // Form the matrix
         for (int j = 0; j < ns; ++j) {
-            m_Dij.col(j).fill(-Y[j]/X[j]*(1.-Y[j])*Dim(j));
-            m_Dij(j,j) -= m_Dij(j,j)/Y[j];
+            // At zero abundance a diffusion velocity is undefined. Exclude
+            // that column for the zero-driving-force absent-species limit.
+            if (X[j] == 0.) {
+                m_Dij.col(j).setZero();
+                continue;
+            }
+            const double scale = (1.-Y[j])*Dim(j)/X[j];
+            m_Dij.col(j).fill(-Y[j]*scale);
+            m_Dij(j,j) = (1.-Y[j])*scale;
         }
 
         return m_Dij;

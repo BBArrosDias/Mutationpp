@@ -33,6 +33,7 @@
 #include "ViscosityAlgorithm.h"
 
 #include <iostream>
+#include <limits>
 #include <Eigen/Dense>
 
 using namespace Mutation::Thermodynamics;
@@ -47,8 +48,9 @@ using Mutation::Thermodynamics::Thermodynamics;
 
 //==============================================================================
 
-Transport::Transport(
-    Thermodynamics& thermo, const std::string& viscosity, const std::string& lambda)
+// Complete construction before loading algorithms so a failed factory
+// call runs the destructor for all resources already acquired.
+Transport::Transport(Thermodynamics& thermo)
     : m_thermo(thermo),
       m_collisions("collisions.xml", thermo),
       mp_esubsyst(NULL),
@@ -56,7 +58,15 @@ Transport::Transport(
       mp_thermal_conductivity(NULL),
       mp_diffusion_matrix(NULL),
       mp_wrk1(NULL),
+      mp_wrk2(NULL),
+      mp_wrk3(NULL),
       mp_tag(NULL)
+{
+}
+
+Transport::Transport(
+    Thermodynamics& thermo, const std::string& viscosity, const std::string& lambda)
+    : Transport(thermo)
 {
     // Setup the electron subsystem object
     mp_esubsyst = new ElectronSubSystem(m_thermo, m_collisions);
@@ -71,9 +81,11 @@ Transport::Transport(
     setDiffusionMatrixAlgo("Ramshaw");
 
     // Allocate work array storage
-    mp_wrk1 = new double [m_thermo.nGas()*3];
-    mp_wrk2 = mp_wrk1 + m_thermo.nGas();
-    mp_wrk3 = mp_wrk2 + m_thermo.nGas();
+    // Element fractions and equilibrium compositions can exceed nGas().
+    const int stride = std::max(m_thermo.nSpecies(), m_thermo.nElements());
+    mp_wrk1 = new double [stride*3];
+    mp_wrk2 = mp_wrk1 + stride;
+    mp_wrk3 = mp_wrk2 + stride;
     if(m_thermo.nEnergyEqns() > 1) {
         mp_tag  = new int [m_thermo.nEnergyEqns()*5];
         m_thermo.getTagModes(mp_tag);
@@ -99,11 +111,10 @@ Transport::~Transport()
 
 void Transport::setViscosityAlgo(const std::string& algo)
 {
-    if (mp_viscosity != NULL)
-        delete mp_viscosity;
-
     try {
-        mp_viscosity = Factory<ViscosityAlgorithm>::create(algo, m_collisions);
+        auto* replacement = Factory<ViscosityAlgorithm>::create(algo, m_collisions);
+        delete mp_viscosity;
+        mp_viscosity = replacement;
     } catch (Error& e) {
         e << "\nWas trying to set the viscosity algorithm.";
         throw;
@@ -118,12 +129,10 @@ double Transport::viscosity() { return mp_viscosity->viscosity(); }
 
 void Transport::setThermalConductivityAlgo(const std::string& algo)
 {
-    if (mp_thermal_conductivity != NULL)
-        delete mp_thermal_conductivity;
-
     try {
-        mp_thermal_conductivity =
-            Factory<ThermalConductivityAlgorithm>::create(algo, m_collisions);
+        auto* replacement = Factory<ThermalConductivityAlgorithm>::create(algo, m_collisions);
+        delete mp_thermal_conductivity;
+        mp_thermal_conductivity = replacement;
     } catch (Error& e) {
         e << "\nWas trying to set the thermal conductivity algorithm.";
         throw;
@@ -141,12 +150,10 @@ double Transport::heavyThermalConductivity()
 
 void Transport::setDiffusionMatrixAlgo(const std::string& algo)
 {
-    if (mp_diffusion_matrix != NULL)
-        delete mp_diffusion_matrix;
-
     try {
-        mp_diffusion_matrix =
-            Factory<DiffusionMatrix>::create(algo, m_collisions);
+        auto* replacement = Factory<DiffusionMatrix>::create(algo, m_collisions);
+        delete mp_diffusion_matrix;
+        mp_diffusion_matrix = replacement;
     } catch (Error& e) {
         e << "\nWas trying to set the diffusion matrix algorithm.";
         throw;
@@ -177,9 +184,17 @@ void Transport::frozenThermalConductivityVector(double* const p_lambda)
     if(neq > 1) {
         lambda_th   = heavyThermalConductivity();
         lambda_te   = electronThermalConductivity();
-        lambda_rot  = rotationalThermalConductivity();
-        lambda_vib  = vibrationalThermalConductivity();
-        lambda_elec = electronicThermalConductivity();
+        // All internal modes have the same heavy-particle diffusion
+        // denominator at this state. Never reuse it across public calls.
+        updateEuckenDenominator();
+        auto mode = [&](double* rot, double* vib, double* elec) {
+            m_thermo.speciesCpOverR(m_thermo.T(), m_thermo.Te(), m_thermo.Tr(),
+                m_thermo.Tv(), m_thermo.Tel(), nullptr, nullptr, rot, vib, elec);
+            return euckenWithDenominator(Map<const ArrayXd>(mp_wrk1, m_thermo.nGas()));
+        };
+        lambda_rot  = mode(mp_wrk1, nullptr, nullptr);
+        lambda_vib  = mode(nullptr, mp_wrk1, nullptr);
+        lambda_elec = mode(nullptr, nullptr, mp_wrk1);
 
         for (int i_eq = 0; i_eq < neq; ++i_eq) {
            p_lambda[i_eq] = mp_tag[i_eq*5+0] * lambda_th
@@ -195,6 +210,22 @@ void Transport::frozenThermalConductivityVector(double* const p_lambda)
 }
 
 //==============================================================================
+
+void Transport::updateEuckenDenominator()
+{
+    const int nh = m_collisions.nHeavy();
+    Map<const ArrayXd> X(m_thermo.X()+m_thermo.nGas()-nh, nh);
+    Map<ArrayXd> denominator(mp_wrk3, nh);
+    const ArrayXd& nDij = m_collisions.nDij();
+    denominator.setZero();
+    for (int i = 0, index = 0; i < nh; ++i) {
+        denominator(i) -= X(i)/nDij(index);
+        for (int j = i; j < nh; ++j, ++index) {
+            denominator(i) += X(j)/nDij(index);
+            denominator(j) += X(i)/nDij(index);
+        }
+    }
+}
 
 double Transport::internalThermalConductivity(double T)
 {
@@ -467,7 +498,8 @@ void Transport::equilDiffFluxFacsZ(double* const p_F)
        m_thermo.elementFractions(p_X, mp_wrk1);
        double h = std::max(mp_wrk1[l]*1.0e-6, 1.0e-10);
        mp_wrk1[l] += h;
-       m_thermo.equilibriumComposition(T, p, mp_wrk1, mp_wrk2);
+       if (m_thermo.equilibriumComposition(T, p, mp_wrk1, mp_wrk2).first < 0)
+           throw Error("Equilibrium failure") << "Could not perturb element " << l;
 
        for (int i = 0; i < ns; ++i)
            mp_wrk1[i] = (mp_wrk2[i]-p_X[i])/h;
@@ -479,7 +511,8 @@ void Transport::equilDiffFluxFacsZ(double* const p_F)
     // Be sure to set the state back in the equilibrium solver in case other
     // calculations rely on the correct element potential values
     m_thermo.elementFractions(p_X, mp_wrk1);
-    m_thermo.equilibriumComposition(T, p, mp_wrk1, mp_wrk2);
+    if (m_thermo.equilibriumComposition(T, p, mp_wrk1, mp_wrk2).first < 0)
+        throw Error("Equilibrium failure") << "Could not restore the equilibrium solution.";
 }
 
 //==============================================================================
@@ -494,12 +527,44 @@ void Transport::stefanMaxwell(
 void Transport::stefanMaxwell(double Th, double Te,
     const double* const p_dp, double* const p_V, double& E, int order)
 {
+    solveStefanMaxwell<VectorXd>(Th, Te, p_dp, p_V, &E, order, 1);
+}
+
+void Transport::stefanMaxwellBatch(int columns, const double* drives,
+    double* velocities, double* fields)
+{
+    const int n = m_thermo.nGas();
+    if (n < 2 || m_thermo.nCondensed() || columns <= 0 ||
+        !drives || !velocities || !fields)
+        throw Error("Stefan-Maxwell batch") << "Expected gas species and positive column count";
+    const Map<const MatrixXd> D(drives, n, columns);
+    for (int j = 0; j < columns; ++j) {
+        const double peak = D.col(j).cwiseAbs().maxCoeff();
+        if (!D.col(j).allFinite() || std::abs(D.col(j).sum()) >
+            64.*n*std::numeric_limits<double>::epsilon()*peak)
+            throw Error("Stefan-Maxwell batch") << "Invalid driving force column " << j;
+    }
+    solveStefanMaxwell<MatrixXd>(m_thermo.T(), m_thermo.Te(),
+        drives, velocities, fields, 1, columns);
+}
+
+template <class RHS>
+void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
+    double* p_V, double* fields, int order, int columns)
+{
+    constexpr bool batch = RHS::ColsAtCompileTime != 1;
     const int ns = m_thermo.nGas();
-    const int k  = ns - m_thermo.nHeavy();
+    const int k  = ns - m_collisions.nHeavy();
     const double nd = m_thermo.numberDensity();
 
-    static ArrayXd X;
-    X = Map<const ArrayXd>(m_thermo.X(), ns) + 1.0e-16;
+    static thread_local ArrayXd X;
+    X = Map<const ArrayXd>(m_thermo.X(), ns);
+    if (k == 1) {
+        for (int i = 0; i < ns; ++i)
+            if (X[i] == 0.) X[i] = 1.e-16;
+    } else {
+        X += 1.e-16;
+    }
     X /= X.sum();
 
     ArrayXd qi(ns), Mi(ns);
@@ -526,12 +591,19 @@ void Transport::stefanMaxwell(double Th, double Te,
         }
         G(0,0) *= Th/Te;
 
-        ArrayXd kappa = X*(qi - Mi * (qi*X).sum() / (Mi*X).sum()) / (KB*Th);
-
-        s = kappa.matrix().norm();
-        G.row(ns).head(ns) = kappa / s;
-        G.col(ns).head(ns) = kappa / s;
-        G(0,ns) *= Th/Te;
+        // The small floor in binary friction must not create artificial
+        // charge carriers in neutral or weakly ionized cells.
+        Map<const ArrayXd> actual(m_thermo.X(), ns);
+        ArrayXd kappa = actual*(qi - Mi*(qi*actual).sum()/(Mi*actual).sum())/(KB*Th);
+        s = kappa.abs().maxCoeff();
+        if (s > 0.) {
+            G.row(ns).head(ns) = kappa;
+            G.col(ns).head(ns) = kappa;
+            G(0,ns) *= Th/Te;
+        } else {
+            // No current constraint remains. Select a zero electric field.
+            G(ns,ns) = 1.;
+        }
 
         a = nDei.mean();
     }
@@ -556,21 +628,157 @@ void Transport::stefanMaxwell(double Th, double Te,
     G.topLeftCorner(ns,ns) += a * Y.matrix() * Y.matrix().transpose();
 
     // Form the right hand side
-    VectorXd b = VectorXd::Zero(ns+k);
-    b.head(ns) = -Map<const VectorXd>(p_dp, ns);
-    if (k == 1) b(0) *= Th/Te;
+    RHS b = RHS::Zero(ns+k, columns);
+    b.topRows(ns) = -Map<const RHS>(p_dp, ns, columns);
+    if (k == 1) b.row(0) *= Th/Te;
 
-    // Solve the system
-    // Modified solver because old one failing
-    VectorXd x = G.colPivHouseholderQr().solve(b);
-   // VectorXd x = G.householderQr().solve(b);
+    // Solve for X_i V_i in the charged system. Keeping the scaling independent
+    // of the drives also preserves the current equation for a single driven ion.
+    if (k == 1) {
+        for (int i = 0; i < ns; ++i)
+            G.col(i) /= X[i];
+        if (s > 0.) {
+            G.row(ns) /= G.row(ns).stableNorm();
+            s = G.col(ns).stableNorm();
+            G.col(ns) /= s;
+        }
+    }
 
-    // Retrieve the solution
-    Map<VectorXd>(p_V, ns) = x.head(ns);
-    E = (k == 1 ? x(ns)/s : 0.0);
+    if (batch && (!G.allFinite() || !b.allFinite()))
+        throw Error("Stefan-Maxwell batch") << "Nonfinite system";
+    RHS x;
+    if (k == 1) {
+        // Elimination preserves small couplings in undriven carrier rows.
+        // Orthogonal mixing of large neutral drives into these rows can
+        // swamp the field when the carrier population is extremely small.
+        const auto lu = G.partialPivLu();
+        if ((lu.matrixLU().diagonal().array() == 0.).any())
+            throw Error("Stefan-Maxwell") << "Singular system";
+        x = lu.solve(b);
+    } else {
+        x = G.colPivHouseholderQr().solve(b);
+    }
+    const Map<const ArrayXd> massFractions(m_thermo.Y(), ns);
+    for (int j = 0; j < columns; ++j) {
+        Map<ArrayXd> v(x.col(j).data(), ns);
+        if (k == 1) {
+            v /= X;
+            x(ns,j) = s > 0. ? x(ns,j)/s : 0.;
+        }
+        v -= (v*massFractions).sum();
+        // Apply the absent-carrier convention only after mass correction.
+        if (k == 1)
+            for (int i = 0; i < ns; ++i)
+                if (m_thermo.X()[i] == 0. && m_thermo.speciesCharge(i) != 0.)
+                    v[i] = 0.;
+    }
+    if (batch && !x.allFinite())
+        throw Error("Stefan-Maxwell batch") << "Nonfinite response";
+    Map<RHS>(p_V, ns, columns) = x.topRows(ns);
+    for (int j = 0; j < columns; ++j)
+        fields[j] = k == 1 ? x(ns,j) : 0.;
+}
 
-    // Apply Ramshaw to fix roundoff errors
-    Map<ArrayXd>(p_V, ns) -= (Map<ArrayXd>(p_V, ns)*Map<const ArrayXd>(m_thermo.Y(), ns)).sum();
+void Transport::stefanMaxwellMassFluxes(
+    const double* p_dp, double* p_flux, double& E)
+{
+    const int n = m_thermo.nGas();
+    if (n == 0 || m_thermo.nCondensed() || m_thermo.nEnergyEqns() != 1)
+        throw Error("Stefan-Maxwell fluxes") << "Expected a single-temperature gas";
+
+    const Map<const VectorXd> X(m_thermo.X(), n), drive(p_dp, n);
+    const double nd = m_thermo.numberDensity();
+    if (!X.allFinite() || X.minCoeff() < 0. || !(nd > 0.) || !std::isfinite(nd)
+            || !(m_thermo.T() > 0.) || !std::isfinite(m_thermo.T()))
+        throw Error("Stefan-Maxwell fluxes") << "Invalid gas state";
+    const double peak = drive.cwiseAbs().maxCoeff();
+    if (!drive.allFinite() || std::abs(drive.sum()) >
+            64.*n*std::numeric_limits<double>::epsilon()*peak)
+        throw Error("Stefan-Maxwell fluxes") << "Driving forces must be finite and sum to zero";
+    if (peak == 0.) {
+        Map<VectorXd>(p_flux, n).setZero();
+        E = 0.;
+        return;
+    }
+
+    VectorXd mass(n), z(n);
+    for (int i = 0; i < n; ++i) {
+        mass[i] = m_thermo.speciesMw(i);
+        z[i] = m_thermo.speciesCharge(i)/QE;
+    }
+    const VectorXd coupling = X.cwiseProduct(z - mass*(z.dot(X)/mass.dot(X)));
+    const bool charged = coupling.cwiseAbs().maxCoeff() > 0.;
+    if (!charged && (z.array()*drive.array()).abs().maxCoeff() > 0.)
+        throw Error("Stefan-Maxwell fluxes")
+            << "Charged driving force requires a face state with carriers";
+
+    // In u_i = X_i V_i, pair friction is (X_j u_i - X_i u_j)/D_ij.
+    // No division by a vanishing mole fraction or artificial carrier floor.
+    const int size = n + int(charged);
+    MatrixXd A = MatrixXd::Zero(size, size);
+    VectorXd rhs = VectorXd::Zero(size);
+    rhs.head(n) = -drive;
+    auto pair = [&](int i, int j, double nD) {
+        const double r = nd/nD;
+        A(i,i) += r*X[j];
+        A(j,i) -= r*X[j];
+        A(j,j) += r*X[i];
+        A(i,j) -= r*X[i];
+    };
+    const int first = m_thermo.hasElectrons() ? 1 : 0;
+    if (first) {
+        const ArrayXd& nDei = m_collisions.nDei();
+        for (int j = 1; j < n; ++j) pair(0, j, nDei[j]);
+    }
+    const ArrayXd& nDij = m_collisions.nDij();
+    for (int i = first, index = 1; i < n; ++i, ++index)
+        for (int j = i+1; j < n; ++j, ++index)
+            pair(i, j, nDij[index]);
+
+    // Replace a redundant momentum equation by mass conservation.
+    Eigen::Index major;
+    X.maxCoeff(&major);
+    if (charged) {
+        A.col(n).head(n) = coupling;
+        A.row(n).head(n) = z.transpose();
+    }
+    A.row(major).head(n) = mass.transpose();
+    if (charged) A(major,n) = 0.;
+    rhs[major] = 0.;
+
+    // Scale trace unknowns and equations together. Pin absent, undriven
+    // species exactly so their roundoff cannot dominate the current row.
+    const VectorXd scale = X.cwiseMax(drive.cwiseAbs()/peak);
+    for (int i = 0; i < n; ++i) {
+        A.col(i) *= scale[i];
+        if (scale[i] == 0.) A(i,i) = 1.;
+    }
+    for (int i = 0; i < size; ++i) {
+        const double norm = A.row(i).head(n).cwiseAbs().maxCoeff();
+        if (!(norm > 0.) || !std::isfinite(norm))
+            throw Error("Stefan-Maxwell fluxes") << "Invalid friction or constraint";
+        A.row(i) /= norm;
+        rhs[i] /= norm;
+    }
+    // Scale E after row equilibration. Its column can be tiny for a fixed
+    // charged gradient, but order one for a purely neutral gradient.
+    double fieldScale = 1.;
+    if (charged) {
+        fieldScale = A.col(n).cwiseAbs().maxCoeff();
+        if (!(fieldScale > 0.) || !std::isfinite(fieldScale))
+            throw Error("Stefan-Maxwell fluxes") << "Degenerate field coupling";
+        A.col(n) /= fieldScale;
+    }
+    const auto qr = A.colPivHouseholderQr();
+    if (qr.rank() != size)
+        throw Error("Stefan-Maxwell fluxes") << "Singular transport system";
+    const VectorXd solution = qr.solve(rhs);
+    const VectorXd flux = (nd/NA)*mass.cwiseProduct(scale).cwiseProduct(solution.head(n));
+    const double field = charged ? solution[n]*(KB*m_thermo.T()/QE)/fieldScale : 0.;
+    if (!flux.allFinite() || !std::isfinite(field))
+        throw Error("Stefan-Maxwell fluxes") << "Nonfinite mass flux or electric field";
+    Map<VectorXd>(p_flux, n) = flux;
+    E = field;
 }
 
 void Transport::smCorrectionsElectron(int order, Eigen::ArrayXd& phi)
@@ -595,7 +803,7 @@ void Transport::smCorrectionsHeavy(int order, Eigen::ArrayXd& phi)
     //order = 2;
     //std::cout << "smCorrectionsHeavy: order = " << order << std::endl;
 
-    const int nh = m_thermo.nHeavy();
+    const int nh = m_collisions.nHeavy();
     phi = ArrayXd::Zero(nh*(nh+1)/2);
 
     if (order == 1)

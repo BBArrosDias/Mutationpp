@@ -123,25 +123,8 @@ public:
     template <typename E>
     double euken(const Eigen::ArrayBase<E>& cp)
     {
-        const int ns = m_thermo.nGas();  assert(cp.size() == ns);
-        const int nh = m_thermo.nHeavy();
-        const int k  = ns-nh;
-
-        Eigen::Map<const Eigen::ArrayXd> X(m_thermo.X()+k, nh);
-        static Eigen::ArrayXd avDij; avDij.resize(nh);
-        const Eigen::ArrayXd& nDij = m_collisions.nDij();
-
-        avDij.setZero();
-        for (int i = 0, index = 0; i < nh; ++i) {
-            // Account for diagonal term added twice
-            avDij(i) -= X(i)/nDij(index);
-            for (int j = i; j < nh; ++j, ++index) {
-                avDij(i) += X(j)/nDij(index);
-                avDij(j) += X(i)/nDij(index);
-            }
-        }
-
-        return KB * (X * cp.tail(nh) / avDij).sum();
+        updateEuckenDenominator();
+        return euckenWithDenominator(cp);
     }
 
     /**
@@ -339,7 +322,7 @@ public:
 
     /**
      * Computes the species diffusion velocities and ambipolar electric field 
-     * using the Ramshaw approximation of the generalized Stefan-Maxwell 
+     * using the constrained Stefan-Maxwell
      * equations and the supplied modified driving forces
      *
      * \f[ d^{'}_i = \frac{\nabla p_i}{n k_B T_h} - \frac{y_i p}{n k_B T_h}
@@ -347,6 +330,11 @@ public:
      *     \nabla \ln T_e \f]
      *
      * @todo Check that this is correct for thermal nonequilibrium.
+     *
+     * Both overloads return zero velocity by convention for exactly absent
+     * charged species. A finite velocity multiplied by zero density cannot
+     * represent a limiting flux. Evaluate at a consistent face composition
+     * when a charged species is present on only one side.
      *
      * @param p_dp - the vector of modified driving forces \f$ d^{'}_i \f$
      * @param p_V  - on return, the vector of diffusion velocities
@@ -357,7 +345,7 @@ public:
 
     /**
      * Computes the species diffusion velocities and ambipolar electric field 
-     * using the Ramshaw approximation of the generalized Stefan-Maxwell 
+     * using the constrained Stefan-Maxwell
      * equations and the supplied modified driving forces
      *
      * \f[ d^{'}_i = \frac{\nabla p_i}{n k_B T_h} - \frac{y_i p}{n k_B T_h}
@@ -372,6 +360,26 @@ public:
      */
     void stefanMaxwell(double Th, double Te,
         const double* const p_dp, double* const p_V, double& E, int order = 1);
+
+    /**
+     * First-order velocity responses at the current gas state. Each contiguous
+     * column contains nGas() finite, zero-sum modified drives (1/m). Returns
+     * the same layout of velocities (m/s) and one field (V/m) per column.
+     * The factorization is local to this call. Errors leave outputs untouched.
+     */
+    void stefanMaxwellBatch(int columns, const double* drives,
+                            double* velocities, double* fields);
+
+    /**
+     * First-order Stefan-Maxwell mass fluxes for a single-temperature gas.
+     * Supply nGas() modified driving forces (1/m) summing to zero.
+     * Returns nGas() mass fluxes (kg/m²/s) and the ambipolar field E (V/m).
+     * This solves for X_i V_i directly, including absent neutral species.
+     * A charged drive in a carrier-free state requires a reconstructed face
+     * state with carriers. Such ambiguous inputs throw Mutation::Error.
+     */
+    void stefanMaxwellMassFluxes(
+        const double* p_dp, double* p_flux, double& E);
 
     /// Computes the electron corrections for the Stefan-Maxwell equations.
     void smCorrectionsElectron(int order, Eigen::ArrayXd& phi);
@@ -525,6 +533,24 @@ public:
 
 
 private:
+    explicit Transport(Mutation::Thermodynamics::Thermodynamics& thermo);
+
+    template <class RHS>
+    void solveStefanMaxwell(double Th, double Te, const double* drives,
+        double* velocities, double* fields, int order, int columns);
+
+    void updateEuckenDenominator();
+
+    template <typename E>
+    double euckenWithDenominator(const Eigen::ArrayBase<E>& cp) const
+    {
+        const int nh = m_collisions.nHeavy();
+        const int ns = m_thermo.nGas();
+        assert(cp.size() == ns);
+        Eigen::Map<const Eigen::ArrayXd> X(m_thermo.X()+ns-nh, nh);
+        Eigen::Map<const Eigen::ArrayXd> denominator(mp_wrk3, nh);
+        return KB * (X * cp.tail(nh) / denominator).sum();
+    }
 
     /**
 	 * Helper function for computing

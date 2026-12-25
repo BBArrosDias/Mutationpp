@@ -280,6 +280,7 @@ template <int SIZE>
 Eigen::Matrix<double, SIZE, SIZE> ElectronSubSystem::LBee()
 {
     Eigen::Matrix<double, SIZE, SIZE> LB;
+    LB.setZero();
     const double fac = m_thermo.getBField()*QE/(KB*m_thermo.Te());
 
     LB(0,0) = fac;

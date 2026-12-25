@@ -60,8 +60,9 @@ double DebyeHuckleEvaluator::operator() (double T, CoulombType type)
     // Clip maximum lambda
     m_lambda = std::min(m_lambda, 2.0*sm_tstvec[N_TST_POINTS-1]*b);
 
-    // Check if we need to update the values
-    if (std::abs(T-m_last_T) + std::abs(m_lambda-m_last_lambda) > 1.0e-10) {
+    // Check if we need to update the values.  The Debye length is often below
+    // 1e-7 m, thus even its smallest change matters.
+    if (T != m_last_T || m_lambda != m_last_lambda) {
         // Reduced temperature
         const double Tst = std::max(0.5*m_lambda/b, sm_tstvec[0]);
 

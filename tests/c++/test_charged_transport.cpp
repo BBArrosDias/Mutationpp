@@ -1,0 +1,398 @@
+#include "mutation++.h"
+#include <catch.hpp>
+#include <Eigen/Dense>
+#include <cmath>
+
+using namespace Mutation;
+
+TEST_CASE("Charged air transport from neutral startup through trace ionization",
+          "[transport][electrons]")
+{
+    for (const char* model : {"ChemNonEq1T", "ChemNonEqTTv"}) {
+        INFO(model);
+        MixtureOptions options("air_11");
+        options.setStateModel(model);
+        Mixture air(options);
+        const int n = air.nSpecies();
+        const int n2 = air.speciesIndex("N2"), o2 = air.speciesIndex("O2");
+        const int ion = air.speciesIndex("NO+"), electron = air.speciesIndex("e-");
+        Eigen::VectorXd grad = Eigen::VectorXd::Zero(n), v(n), rho(n);
+        grad[n2] = 1.;
+        grad[o2] = -1.;
+        const double T[] = {5000., 4000.}; // K, second entry used only for 2T
+        double traceField = 0.;
+        for (double f : {0., 1.e-30, 1.e-15, 1.e-10, 1.e-6, 1.e-3, 0.}) {
+            INFO(f);
+            // One mol/m³, equal number densities of electrons and NO+.
+            rho.setZero();
+            rho[n2] = (.79-2*f)*air.speciesMw(n2);
+            rho[o2] = .21*air.speciesMw(o2);
+            rho[ion] = f*air.speciesMw(ion);
+            rho[electron] = f*air.speciesMw(electron);
+            air.setState(rho.data(), T, 1);
+            const Eigen::MatrixXd D = air.diffusionMatrix();
+            REQUIRE(D.allFinite());
+            const Eigen::Map<const Eigen::VectorXd> y(air.Y(), n);
+            CHECK(std::abs(y.dot(D*grad)) < 1.e-12);
+            double field = 0.;
+            air.stefanMaxwell(grad.data(), v.data(), field);
+            REQUIRE(v.allFinite());
+            REQUIRE(std::isfinite(field));
+            CHECK(std::abs(y.dot(v)) < 1.e-12);
+            const double sigma = air.electricConductivity();
+            REQUIRE(std::isfinite(sigma));
+            if (f == 0.) {
+                CHECK(field == 0.);
+                CHECK(sigma == 0.);
+            } else {
+                CHECK(sigma > 0.);
+                // Equal carrier concentrations imply equal velocities at zero current.
+                CHECK(std::abs(v[ion]-v[electron]) < 1.e-11);
+                if (f == 1.e-30) traceField = field;
+                if (f <= 1.e-10)
+                    CHECK(std::abs(field-traceField) < 1.e-7);
+            }
+        }
+    }
+}
+
+TEST_CASE("Frozen conductivity agrees with separate modes after state changes",
+          "[transport][electrons]")
+{
+    for (const char* name : {"air_5", "air_11", "Mars_19"}) {
+        INFO(name);
+        MixtureOptions opts(name);
+        opts.setStateModel("ChemNonEqTTv");
+        Mixture mix(opts);
+        Eigen::VectorXd rho(mix.nSpecies());
+        for (double Te : {4000., 9000., 4000.}) {
+            mix.equilibrate(Te, Te == 4000. ? 101325. : 1200.);
+            mix.densities(rho.data());
+            const double T[] = {5000., Te};
+            mix.setState(rho.data(), T, 1);
+            double lambda[2];
+            mix.frozenThermalConductivityVector(lambda);
+            const double trans = mix.heavyThermalConductivity()
+                               + mix.rotationalThermalConductivity();
+            const double internal = mix.electronThermalConductivity()
+                                  + mix.vibrationalThermalConductivity()
+                                  + mix.electronicThermalConductivity();
+            REQUIRE(std::isfinite(lambda[0]));
+            REQUIRE(std::isfinite(lambda[1]));
+            CHECK(lambda[0] > 0.);
+            CHECK(lambda[1] > 0.);
+            CHECK(std::abs(lambda[0]-trans) <= 1.e-14+1.e-12*trans);
+            CHECK(std::abs(lambda[1]-internal) <= 1.e-14+1.e-12*internal);
+        }
+    }
+}
+
+TEST_CASE("Electron conductivity is isotropic without a magnetic field",
+          "[transport][electrons]")
+{
+    Mixture air("air_11");
+    air.equilibrate(9000., 101325.);
+    REQUIRE(air.getBField() == 0.);
+    for (int order : {2,3}) {
+        const double sigma = air.electricConductivity(order);
+        const Eigen::Vector3d tensor = air.electricConductivityB(order);
+        REQUIRE(tensor.allFinite());
+        REQUIRE(sigma > 0.);
+        CHECK(std::abs(tensor[0]-sigma) < 1.e-11*sigma);
+        CHECK(std::abs(tensor[1]-sigma) < 1.e-11*sigma);
+        CHECK(std::abs(tensor[2]) < 1.e-11*sigma);
+    }
+}
+
+TEST_CASE("Air transport stays finite on a heating and cooling trajectory",
+          "[transport][electrons]")
+{
+    for (auto name : {"air_5", "air_11"}) for (auto model : {"ChemNonEq1T", "ChemNonEqTTv"}) {
+        INFO(name);
+        INFO(model);
+        MixtureOptions options(name);
+        options.setStateModel(model);
+        Mixture mix(options);
+        const int n = mix.nSpecies();
+        const int a = mix.speciesIndex("N2"), b = mix.speciesIndex("O2");
+        Eigen::VectorXd rho(n), v(n), grad(n), lambda(mix.nEnergyEqns());
+        for (double p : {100., 101325.}) {
+            INFO(p);
+            for (double T : {300., 1500., 4000., 9000., 15000., 4000., 300.}) {
+                INFO(T);
+                mix.equilibrate(T,p);
+                mix.densities(rho.data());
+                // Set partial densities in kg/m³, with Tv = 0.8 T in 2T mode.
+                const double temperatures[] = {T, .8*T};
+                mix.setState(rho.data(),temperatures,1);
+                const double mu = mix.viscosity();
+                REQUIRE(std::isfinite(mu));
+                CHECK(mu > 0.);
+                mix.frozenThermalConductivityVector(lambda.data());
+                REQUIRE(lambda.allFinite());
+                CHECK(lambda.minCoeff() > 0.);
+                REQUIRE(mix.diffusionMatrix().allFinite());
+                grad.setZero();
+                grad[a] = std::min(mix.X()[a],mix.X()[b]);
+                grad[b] = -grad[a];
+                double field = 0.;
+                mix.stefanMaxwell(grad.data(),v.data(),field);
+                REQUIRE(v.allFinite());
+                REQUIRE(std::isfinite(field));
+                double flux = 0., current = 0., magnitude = 0.;
+                for (int j = 0; j < n; ++j) {
+                    flux += mix.Y()[j]*v[j];
+                    const double term = mix.X()[j]*mix.speciesCharge(j)*v[j]/Mutation::QE;
+                    current += term;
+                    magnitude += std::abs(term);
+                }
+                CHECK(std::abs(flux) <= 1.e-12);
+                // Current divided by number density and elementary charge (m/s).
+                CHECK(std::abs(current) <= 1.e-18+1.e-9*magnitude);
+            }
+        }
+    }
+}
+
+TEST_CASE("Transport follows small electron density changes at constant temperature",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEq1T");
+    Mixture air(options);
+    const int n = air.nSpecies();
+    const int electron = air.speciesIndex("e-"), ion = air.speciesIndex("N+");
+    const int atom = air.speciesIndex("N");
+
+    struct State { double T, p, x; }; // K, Pa, electron mole fraction
+    for (const State& s : {State{15415., 8174., .0714}, State{24891., 4.e5, .495}}) {
+        INFO("T = " << s.T);
+        auto density = [&](double change) {
+            const double c = s.p/(RU*s.T); // mol/m³
+            const double electrons = c*s.x*(1.+change);
+            Eigen::VectorXd rho = Eigen::VectorXd::Zero(n);
+            rho[electron] = electrons*air.speciesMw(electron);
+            rho[ion] = electrons*air.speciesMw(ion);
+            rho[atom] = c*(1.-2.*s.x)*air.speciesMw(atom);
+            return rho;
+        };
+        auto properties = [&](const Eigen::VectorXd& rho, double T) {
+            air.setState(rho.data(), &T, 1);
+            return Eigen::Vector4d(air.frozenThermalConductivity(), air.viscosity(),
+                air.electricConductivity(3), air.electronThermalDiffusionRatio(3));
+        };
+        for (double change : {1.e-6, 1.e-4, 1.e-3, 1.e-2}) {
+            INFO("change = " << change);
+            // Once directly after the unchanged state, once after a colder one
+            const Eigen::Vector4d reference = properties(density(0.), s.T);
+            const Eigen::Vector4d direct = properties(density(change), s.T);
+            properties(density(0.), 9000.);
+            const Eigen::Vector4d fresh = properties(density(change), s.T);
+            for (int k = 0; k < 4; ++k) {
+                INFO("property " << k);
+                CHECK(direct[k] == fresh[k]);
+                CHECK(direct[k] != reference[k]);
+            }
+        }
+    }
+}
+
+TEST_CASE("Air 11 with no carriers matches Air 5 transport", "[transport][electrons]")
+{
+    Mixture neutral("air_5"), charged("air_11");
+    const char* names[] = {"N", "O", "NO", "N2", "O2"};
+    const double mole[] = {.04, .08, .02, .72, .14};
+    const double T = 3500.;
+    auto sample = [&](Mixture& m) {
+        Eigen::VectorXd rho = Eigen::VectorXd::Zero(m.nSpecies());
+        Eigen::VectorXd drive = rho, v = rho;
+        for (int i = 0; i < 5; ++i) {
+            const int j = m.speciesIndex(names[i]);
+            rho[j] = mole[i]*m.speciesMw(j);
+        }
+        m.setState(rho.data(), &T, 1);
+        drive[m.speciesIndex("N2")] = 1.;
+        drive[m.speciesIndex("O2")] = -1.;
+        double field = 0.;
+        m.stefanMaxwell(drive.data(),v.data(),field);
+        const Eigen::VectorXd fick = m.diffusionMatrix()*drive;
+        Eigen::VectorXd result(12);
+        result[0] = m.viscosity();
+        result[1] = m.frozenThermalConductivity();
+        for (int i = 0; i < 5; ++i) {
+            result[i+2] = v[m.speciesIndex(names[i])];
+            result[i+7] = fick[m.speciesIndex(names[i])];
+        }
+        return result;
+    };
+    const auto a = sample(neutral), b = sample(charged);
+    REQUIRE(a.allFinite());
+    REQUIRE(b.allFinite());
+    for (int i = 0; i < a.size(); ++i) {
+        INFO(i);
+        CHECK(std::abs(a[i]-b[i]) < 1.e-12+1.e-9*std::abs(a[i]));
+    }
+}
+
+TEST_CASE("Stefan Maxwell across a neutral to ionized 1T face",
+          "[transport][air11]")
+{
+    MixtureOptions opts("air_11");
+    opts.setStateModel("ChemNonEq1T");
+    Mixture air(opts);
+    const int n = air.nSpecies(), e = air.speciesIndex("e-");
+    const int ion = air.speciesIndex("NO+");
+    Eigen::VectorXd base = Eigen::VectorXd::Zero(n), delta = base;
+    base[air.speciesIndex("N2")] = .79;
+    base[air.speciesIndex("O2")] = .21;
+    // Keep N:O and charge fixed as NO+ and electrons appear.
+    delta[air.speciesIndex("N2")] = -1.29;
+    delta[air.speciesIndex("O2")] = -.71;
+    delta[e] = delta[ion] = 1.;
+    const double T = 6000., p = 10000., dx = 1.e-4; // K, Pa, m
+    for (double f : {1.e-25, 1.e-15, 1.e-9, 1.e-5, 1.e-3}) {
+        INFO(f);
+        Eigen::VectorXd drive = (f/dx)*delta, rho(n), v(n), reverse(n);
+        for (double w : {0., .5, 1.}) {
+            INFO(w);
+            for (int j = 0; j < n; ++j)
+                rho[j] = (base[j]+w*f*delta[j])*air.speciesMw(j)*p/(RU*T);
+            air.setState(rho.data(), &T, 1);
+            double field, opposite;
+            air.stefanMaxwell(drive.data(), v.data(), field);
+            drive *= -1.;
+            air.stefanMaxwell(drive.data(), reverse.data(), opposite);
+            drive *= -1.;
+            REQUIRE(v.allFinite());
+            REQUIRE(std::isfinite(field));
+            CHECK((v+reverse).norm() <= 1.e-12*(1.+v.norm()));
+            CHECK(std::abs(field+opposite) <= 1.e-12*(1.+std::abs(field)));
+            CHECK(std::abs(rho.dot(v)) <= 1.e-12*rho.sum()+1.e-12*rho.dot(v.cwiseAbs()));
+            if (w == 0.) {
+                CHECK(field == 0.);
+                CHECK(v[e] == 0.);
+                CHECK(v[ion] == 0.);
+            } else {
+                CHECK(drive.dot(v) < 0.);
+                CHECK(v[e] < 0.);
+                CHECK(std::abs(v[e]-v[ion]) < 1.e-9*std::abs(v[e]));
+            }
+        }
+    }
+}
+
+TEST_CASE("Direct binary mass flux remains finite at pure endpoints",
+          "[transport][massflux]")
+{
+    for (const char* descriptor : {"N2 O2", "O2 N2"}) {
+        MixtureOptions opts;
+        opts.setStateModel("ChemNonEq1T");
+        opts.setThermodynamicDatabase("RRHO");
+        opts.setSpeciesDescriptor(descriptor);
+        Mixture gas(opts);
+        const int n = gas.speciesIndex("N2"), o = gas.speciesIndex("O2");
+        const double pt[] = {101325., 1000.};
+        for (double y : {0., 1.e-25, .23, .95, 1.}) {
+            INFO(y);
+            double Y[2], d[2], j[2], E;
+            Y[o] = y;
+            Y[n] = 1.-y;
+            d[o] = 2.; // 1/m, isothermal and isobaric
+            d[n] = -d[o];
+            gas.setState(Y, pt, 2);
+            gas.stefanMaxwellMassFluxes(d, j, E);
+            const double D = gas.collisionDB().nDij()[1]/gas.numberDensity();
+            // J_O2 = -rho D grad(Y_O2), with dY/dX = M_N2 M_O2 / Mbar².
+            const double expected = -gas.density()*D*d[o]*gas.speciesMw(n)
+                *gas.speciesMw(o)/std::pow(gas.mixtureMw(), 2);
+            REQUIRE(expected < 0.);
+            CHECK(std::abs(j[o]-expected) < 1.e-11*std::abs(expected));
+            CHECK(std::abs(j[n]+expected) < 1.e-11*std::abs(expected));
+            CHECK(E == 0.);
+        }
+    }
+}
+
+TEST_CASE("Direct ambipolar flux follows the three species solution",
+          "[transport][massflux]")
+{
+    MixtureOptions opts;
+    opts.setStateModel("ChemNonEq1T");
+    opts.setThermodynamicDatabase("RRHO");
+    opts.setSpeciesDescriptor("e- NO+ N2");
+    Mixture gas(opts);
+    const int e = gas.speciesIndex("e-"), i = gas.speciesIndex("NO+");
+    const int n = gas.speciesIndex("N2");
+    const double T = 6000., p = 10000., g = .1; // K, Pa, 1/m
+    for (double f : {1.e-3, 1.e-15, 1.e-25, 1.e-50}) {
+        INFO(f);
+        double rho[3], d[3], j[3], E;
+        rho[e] = f*gas.speciesMw(e)*p/(RU*T);
+        rho[i] = f*gas.speciesMw(i)*p/(RU*T);
+        rho[n] = (1.-2.*f)*gas.speciesMw(n)*p/(RU*T);
+        d[e] = d[i] = g;
+        d[n] = -2.*g;
+        gas.setState(rho, &T, 1);
+        gas.stefanMaxwellMassFluxes(d, j, E);
+        // Zero current means equal carrier velocities. Adding their two
+        // momentum equations eliminates the field and e-ion friction.
+        const double De = gas.collisionDB().nDei()[n]/gas.numberDensity();
+        const double Di = gas.collisionDB().nDij()[1]/gas.numberDensity();
+        const double Da = 2./(1./De+1./Di);
+        const double factor = -gas.density()*g*Da*gas.speciesMw(n)
+                            / std::pow(gas.mixtureMw(), 2);
+        const double field = (KB*T/QE)*(g/f)*(1.-Da/De);
+        for (int k : {e, i})
+            CHECK(std::abs(j[k]/gas.speciesMw(k)-factor) < 1.e-10*std::abs(factor));
+        CHECK(std::abs(j[n]+j[e]+j[i]) < 1.e-12*std::abs(j[n]));
+        CHECK(std::abs(E-field) < 1.e-10*std::abs(field));
+    }
+}
+
+TEST_CASE("Air 11 direct flux agrees with velocity at populated faces",
+          "[air11][transport][massflux]")
+{
+    MixtureOptions opts("air_11");
+    opts.setStateModel("ChemNonEq1T");
+    Mixture gas(opts);
+    const int n = gas.nSpecies(), e = gas.speciesIndex("e-");
+    const int ion = gas.speciesIndex("NO+");
+    const int n2 = gas.speciesIndex("N2"), o2 = gas.speciesIndex("O2");
+    const double T = 6000.;
+    Eigen::VectorXd rho(n), d(n), flux(n), v(n);
+    double E, ref;
+    for (double f : {0., 1.e-25, 1.e-9, 1.e-3}) {
+        INFO(f);
+        rho.setZero();
+        rho[e] = f*gas.speciesMw(e);
+        rho[ion] = f*gas.speciesMw(ion);
+        rho[n2] = (.79-1.29*f)*gas.speciesMw(n2);
+        rho[o2] = (.21-.71*f)*gas.speciesMw(o2);
+        gas.setState(rho.data(), &T, 1);
+        d.setZero();
+        gas.stefanMaxwellMassFluxes(d.data(), flux.data(), E);
+        CHECK(flux.isZero(0.));
+        CHECK(E == 0.);
+        d[n2] = 1.;
+        d[o2] = -1.;
+        for (bool carriers : {false, true}) {
+            if (carriers) {
+                d[e] = d[ion] = 1.;
+                d[n2] = -1.;
+                if (f == 0.) {
+                    REQUIRE_THROWS_AS(gas.stefanMaxwellMassFluxes(
+                        d.data(), flux.data(), E), Error);
+                    continue;
+                }
+            }
+            gas.stefanMaxwellMassFluxes(d.data(), flux.data(), E);
+            gas.stefanMaxwell(d.data(), v.data(), ref);
+            REQUIRE(flux.allFinite());
+            CHECK(std::abs(flux.sum()) < 1.e-11*flux.norm());
+            CHECK((flux-rho.cwiseProduct(v)).norm() < 1.e-9*flux.norm());
+            CHECK(std::abs(E-ref) < 1.e-9*(1.+std::abs(ref)));
+            CHECK(std::abs(flux[e]/gas.speciesMw(e)-flux[ion]/gas.speciesMw(ion))
+                  <= 1.e-10*std::abs(flux[ion]/gas.speciesMw(ion)));
+        }
+    }
+}
