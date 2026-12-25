@@ -33,6 +33,9 @@
 
 #include "DiffusionVelocityCalculator.h"
 
+#include <cmath>
+#include <limits>
+
 using namespace Eigen;
 
 namespace Mutation {
@@ -45,8 +48,14 @@ DiffusionVelocityCalculator::DiffusionVelocityCalculator(
           mv_mole_frac_edge(thermo.nSpecies()),
           m_transport(transport),
           m_dx(0.),
-          m_is_diff_set(false)
-{ }
+          m_is_diff_set(false),
+          m_has_direct_fluxes(
+              thermo.nEnergyEqns() == 1 && thermo.nCondensed() == 0)
+{
+    for (int i = 0; i < thermo.nSpecies(); ++i)
+        if (thermo.speciesCharge(i) != 0.)
+            m_has_direct_fluxes = false;
+}
 
 //==============================================================================
 
@@ -88,6 +97,43 @@ void DiffusionVelocityCalculator::computeDiffusionVelocities(
         mv_dxidx.data(),
         v_diff_velocities.data(),
         electric_field);
+}
+
+//==============================================================================
+
+void DiffusionVelocityCalculator::computeDiffusionFluxes(
+    const VectorXd& v_mole_frac,
+    VectorXd& v_diff_fluxes)
+{
+    if (!m_is_diff_set) {
+        throw LogicError()
+        << "Calling DiffusionVelocityCalculator::computeDiffusionFluxes() before "
+        << "calling DiffusionVelocityCalculator::setDiffusionModel().";
+    }
+
+    const VectorXd v_x = v_mole_frac/v_mole_frac.sum();
+    mv_dxidx = v_x - mv_mole_frac_edge/mv_mole_frac_edge.sum();
+    if (!mv_dxidx.allFinite()) {
+        v_diff_fluxes.setConstant(std::numeric_limits<double>::quiet_NaN());
+        return;
+    }
+
+    // The driving forces must sum to zero, also when the surface is as close to
+    // the edge as round-off. The major species follows from the others. Cold gas
+    // has fractions near the smallest double, whose equations would underflow.
+    Eigen::Index i_major;
+    v_x.maxCoeff(&i_major);
+    mv_dxidx(i_major) = 0.;
+    for (int i = 0; i < mv_dxidx.size(); ++i)
+        if (std::abs(mv_dxidx(i)) < 1.e-200) mv_dxidx(i) = 0.;
+    mv_dxidx(i_major) = -mv_dxidx.sum();
+
+    double electric_field = 0.E0;
+    m_transport.stefanMaxwellMassFluxes(
+        mv_dxidx.data(),
+        v_diff_fluxes.data(),
+        electric_field);
+    v_diff_fluxes /= m_dx;
 }
 
     } // namespace GasSurfaceInteraction

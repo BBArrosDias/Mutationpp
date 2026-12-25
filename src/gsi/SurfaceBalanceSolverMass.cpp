@@ -36,7 +36,10 @@
 #include "MassBlowingRate.h"
 #include "Surface.h"
 #include "SurfaceChemistry.h"
+#include "SurfaceNewtonStep.h"
 #include "SurfaceState.h"
+
+#include <limits>
 
 using namespace Mutation::Utilities::Config;
 using namespace Mutation::Utilities::IO;
@@ -67,11 +70,15 @@ public:
           mv_f_unpert(m_ns),
           m_jac(m_ns, m_ns),
           m_tol(1.e-13),
-          m_pert(1.e-2),
+          m_pert(1.e-5),
           mv_X_unpert(m_ns),
           pos_T_trans(0),
           set_state_with_rhoi_T(1),
-          mv_surf_reac_rates(m_ns)
+          mv_surf_reac_rates(m_ns),
+          m_has_electrons(m_thermo.hasElectrons()),
+          mv_charge(Eigen::VectorXd::Zero(m_ns)),
+          m_net_charge(0.),
+          m_excess(0.)
     {
         // Initializing surface chemistry
         if (args.xml_surf_chem.tag() == "surface_chemistry"){
@@ -92,6 +99,11 @@ public:
         const std::string s_mass_blowing = "isOn";
         mp_mass_blowing_rate = Factory<MassBlowingRate>::create(
             s_mass_blowing, data_mass_blowing_rate);
+
+        // Species 0 is the electron if there is one
+        if (m_has_electrons)
+            for (int i = 0; i < m_ns; ++i)
+                mv_charge(i) = m_thermo.speciesCharge(i)/QE;
 
         // Setup NewtonSolver
         setMaxIterations(5);
@@ -182,6 +194,11 @@ public:
         m_surf_state.setSurfaceState(
             mv_rhoi.data(), mv_Tsurf.data(), set_state_with_rhoi_T);
 
+        // A refused step leaves the gas at the last state of the derivatives
+        if (!converged)
+            m_thermo.setState(
+                mv_rhoi.data(), mv_Tsurf.data(), set_state_with_rhoi_T);
+
         return converged;
     }
 
@@ -214,6 +231,7 @@ public:
     void updateFunction(Eigen::VectorXd& v_mole_frac)
     {
         applyTolerance(v_mole_frac);
+        setNeutral(v_mole_frac);
 
     	// Setting Initial Gas and Surface State;
         computePartialDensfromMoleFrac(v_mole_frac, mv_rhoi);
@@ -224,9 +242,13 @@ public:
             mv_rhoi.data(), mv_Tsurf.data(), set_state_with_rhoi_T);
 
         // Diffusion Fluxes
-        mp_diff_vel_calc->computeDiffusionVelocities(v_mole_frac, mv_f);
-        applyTolerance(mv_f);
-        mv_f = mv_rhoi.cwiseProduct(mv_f);
+        if (mp_diff_vel_calc->hasDirectFluxes())
+            mp_diff_vel_calc->computeDiffusionFluxes(v_mole_frac, mv_f);
+        else {
+            mp_diff_vel_calc->computeDiffusionVelocities(v_mole_frac, mv_f);
+            applyTolerance(mv_f);
+            mv_f = mv_rhoi.cwiseProduct(mv_f);
+        }
 
         // Chemical Production Rates
         computeSurfaceReactionRates(mv_surf_reac_rates);
@@ -243,9 +265,14 @@ public:
     void updateJacobian(Eigen::VectorXd& v_mole_frac)
     {
         mv_f_unpert = mv_f;
-        for (int i_ns = 0 ; i_ns < m_ns ; i_ns++){
+        m_net_charge = mv_charge.dot(v_mole_frac);
+        m_excess = v_mole_frac.sum() - 1.;
+
+        const int first = m_has_electrons ? 1 : 0;
+        m_jac.leftCols(first).setZero();
+        for (int i_ns = first ; i_ns < m_ns ; i_ns++){
             mv_X_unpert = v_mole_frac;
-            double pert = m_pert;
+            double pert = perturbation(v_mole_frac(i_ns), m_pert);
             v_mole_frac(i_ns) += pert;
 
             updateFunction(v_mole_frac);
@@ -262,13 +289,38 @@ public:
 
     Eigen::VectorXd& systemSolution()
     {
-        double a = (m_jac.diagonal()).cwiseAbs().maxCoeff();
-        mv_dX = (m_jac + a*Eigen::MatrixXd::Ones(m_ns,m_ns)).
-            fullPivLu().solve(mv_f_unpert);
+        // Factorizing a system with NaN can give a zero step, which would count
+        // as converged.
+        if (!mv_f_unpert.allFinite() || !m_jac.allFinite()) {
+            mv_dX.setConstant(std::numeric_limits<double>::quiet_NaN());
+            return mv_dX;
+        }
 
-        applyTolerance(mv_dX);
+        double a = (m_jac.diagonal()).cwiseAbs().maxCoeff();
+        if (m_has_electrons) {
+            // Neutrality replaces the redundant electron balance
+            mv_f_unpert.array() += a*m_excess;
+            mv_f_unpert(0) = a*m_net_charge;
+            m_jac.array() += a;
+            m_jac.row(0) = a*mv_charge.transpose();
+            mv_dX = m_jac.fullPivLu().solve(mv_f_unpert);
+        } else
+            mv_dX = (m_jac + a*Eigen::MatrixXd::Ones(m_ns,m_ns)).
+                fullPivLu().solve(mv_f_unpert);
+
+        // The steps sum to zero. Without the small ones that of the major species
+        // stays above the tolerance and repeats for ever.
+        if (!m_has_electrons && !mp_diff_vel_calc->hasDirectFluxes())
+            applyTolerance(mv_dX);
         return mv_dX;
     }
+//==============================================================================
+
+    bool applyStep(Eigen::VectorXd& v_X, const Eigen::VectorXd& v_dX)
+    {
+        return applySurfaceNewtonStep(v_X, v_dX, m_ns, m_tol);
+    }
+
 //==============================================================================
 
     double norm()
@@ -296,8 +348,12 @@ private:
 
     void computePartialDensfromMoleFrac(
         Eigen::VectorXd& v_xi, Eigen::VectorXd& v_rhoi) {
+        // The last temperature is that of the free electrons
+        double T = mv_Tsurf(pos_T_trans);
+        if (m_has_electrons)
+            T += v_xi(0)*(mv_Tsurf(m_nE-1) - T);
     	v_rhoi = v_xi.cwiseProduct(m_thermo.speciesMw().matrix()) *
-    			  m_Psurf / (mv_Tsurf(pos_T_trans) * RU);
+    			  m_Psurf / (T * RU);
     }
 //==============================================================================
 
@@ -312,6 +368,26 @@ private:
     inline void applyTolerance(Eigen::VectorXd& v_x) const {
         for (int i = 0; i < m_ns; i++)
             if (std::abs(v_x(i)) < m_tol) v_x(i) = 0.;
+    }
+//==============================================================================
+    // The electron mole fraction follows from the ions, because the wall balances
+    // do not determine the net charge. The diffusion fluxes carry no current and
+    // the surface reactions conserve charge, so the electron balance is the charge
+    // weighted sum of the others.
+    template <typename Vector>
+    void setNeutral(Vector&& v_x) const {
+        if (!m_has_electrons)
+            return;
+        // The mass flux of an absent species evaluates to zero whatever its
+        // gradient. A floor removes the false solution with a vanished ion.
+        v_x.tail(m_ns-1) = v_x.tail(m_ns-1).cwiseMax(1.e-16);
+        v_x(0) = std::max(0., mv_charge.tail(m_ns-1).dot(v_x.tail(m_ns-1)));
+    }
+
+    // A coarse difference step slows Newton down to linear convergence. Ions are
+    // often traces, and the step must be small compared to them.
+    double perturbation(const double x, const double fixed) const {
+        return m_has_electrons ? std::max(1.e-4*x, 1.e-9) : fixed;
     }
 //==============================================================================
 private:
@@ -340,6 +416,11 @@ private:
     Eigen::VectorXd mv_X_unpert;
     Eigen::VectorXd mv_f_unpert;
     Eigen::VectorXd mv_surf_reac_rates;
+
+    const bool m_has_electrons;
+    Eigen::VectorXd mv_charge; // elementary charges per particle
+    double m_net_charge;       // elementary charges per gas particle
+    double m_excess;           // sum of the mole fractions minus one
 
 
     const int pos_T_trans;

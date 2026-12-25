@@ -31,6 +31,7 @@
 #include "Utilities.h"
 
 #include "GasSurfaceInteraction.h"
+#include <memory>
 #include "SolidProperties.h"
 #include "Surface.h"
 #include "SurfaceState.h"
@@ -74,10 +75,6 @@ GasSurfaceInteraction::GasSurfaceInteraction(
     XmlElement::const_iterator xml_pos_surf_feats =
         root_element.findTag("surface_features");
 
-    // Creating Surface State class
-    mp_surf_state = new SurfaceState(
-        m_thermo, *xml_pos_surf_props);
-
     // Finding the position of the XmlElements
     XmlElement::const_iterator xml_pos_surf_chem =
         root_element.findTag("surface_chemistry");
@@ -89,7 +86,7 @@ GasSurfaceInteraction::GasSurfaceInteraction(
     if (xml_pos_surf_feats != root_element.end())
         xml_pos_surf_feats->getAttribute("solid_conduction", solid_model);
 
-    XmlElement::const_iterator xml_pos_solid_props;
+    auto xml_pos_solid_props = root_element.end();
     if (solid_model == "steady_state") {
         xml_pos_solid_props = root_element.findTag("solid_properties");
         if (xml_pos_solid_props == root_element.end())
@@ -97,20 +94,29 @@ GasSurfaceInteraction::GasSurfaceInteraction(
     } else {
         solid_model = "none";
     }
-    DataSolidProperties data_solid_props = { *xml_pos_solid_props };
-    mp_surf_state->setSolidProperties(solid_model, data_solid_props);
+    if (xml_pos_surf_props == root_element.end() ||
+        xml_pos_surf_chem == root_element.end())
+        throw InvalidInputError("GasSurfaceInteraction", gsi_input_file)
+            << "Expected surface_properties and surface_chemistry.";
+
+    auto state = std::make_unique<SurfaceState>(m_thermo, *xml_pos_surf_props);
+    const XmlElement empty;
+    DataSolidProperties data_solid_props = {
+        xml_pos_solid_props == root_element.end() ? empty : *xml_pos_solid_props };
+    state->setSolidProperties(solid_model, data_solid_props);
 
     // Creating the Surface class
     DataSurface data_surface = {
         m_thermo,
         m_transport,
         m_gsi_mechanism,
-        *xml_pos_surf_feats,
+        xml_pos_surf_feats == root_element.end() ? empty : *xml_pos_surf_feats,
         *xml_pos_surf_chem,
-        *xml_pos_surf_rad,
-        *mp_surf_state };
+        xml_pos_surf_rad == root_element.end() ? empty : *xml_pos_surf_rad,
+        *state };
     mp_surf = Factory<Surface>::create(
         m_gsi_mechanism, data_surface);
+    mp_surf_state = state.release();
 }
 
 //==============================================================================
@@ -205,6 +211,10 @@ bool GasSurfaceInteraction::solveSurfaceBalance()
 
 void GasSurfaceInteraction::setIterationsSurfaceBalance(const int& iter)
 {
+    if (mp_surf == NULL)
+        throw LogicError()
+            << "The mixture has no gsi_mechanism and no surface balance.";
+
     mp_surf->setIterationsSurfaceBalance(iter);
 }
 

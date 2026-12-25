@@ -170,7 +170,8 @@ public:
 
     /**
      * Function which allows to change the number of iterations when solving
-     * the surface balance at the interface. The default value is 5.
+     * the surface balance at the interface. The default value is 5. Throws a
+     * LogicError if the mixture has no gsi_mechanism.
      */
     void setIterationsSurfaceBalance(const int& iter);
 

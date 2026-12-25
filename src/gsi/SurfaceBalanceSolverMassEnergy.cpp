@@ -39,8 +39,12 @@
 #include "SolidProperties.h"
 #include "Surface.h"
 #include "SurfaceChemistry.h"
+#include "SurfaceNewtonStep.h"
 #include "SurfaceRadiation.h"
 #include "SurfaceState.h"
+
+#include <algorithm>
+#include <limits>
 
 using namespace Mutation::Utilities::Config;
 
@@ -69,6 +73,7 @@ public:
           mv_rhoi(m_ns),
           mv_hi(m_ns*m_nT),
           mv_Vdiff(m_ns),
+          mv_J(m_ns),
           mv_X(m_ns_T),
           mv_dX(m_ns_T),
           mv_f(m_neqns),
@@ -84,7 +89,12 @@ public:
           set_state_with_rhoi_T(1),
           mv_surf_reac_rates(m_ns),
           is_surf_in_thermal_eq(true),
-          is_gas_rad_on(false)
+          is_gas_rad_on(false),
+          m_has_electrons(m_thermo.hasElectrons()),
+          mv_charge(Eigen::VectorXd::Zero(m_ns)),
+          m_net_charge(0.),
+          m_excess(0.),
+          m_heat(0.)
     {
         // Initializing surface chemistry
         mp_surf_chem = new SurfaceChemistry(
@@ -118,6 +128,11 @@ public:
             mp_surf_rad = new SurfaceRadiation(
                 m_thermo, args.xml_surf_rad, m_surf_state, is_gas_rad_on);
         }
+
+        // Species 0 is the electron if there is one
+        if (m_has_electrons)
+            for (int i = 0; i < m_ns; ++i)
+                mv_charge(i) = m_thermo.speciesCharge(i)/QE;
 
         // Setup NewtonSolver
         setMaxIterations(5);
@@ -215,7 +230,7 @@ public:
         applyTolerance(mv_X);
 
         // Solving
-        const bool converged = solve(mv_X);
+        const bool converged = solve(mv_X) && isBalanced();
 
         applyTolerance(mv_X);
         computePartialDensfromMoleFrac(
@@ -224,6 +239,11 @@ public:
         // Setting the state again
         m_surf_state.setSurfaceState(
             mv_rhoi.data(), mv_X.tail(m_nT).data(), set_state_with_rhoi_T);
+
+        // A refused step leaves the gas at the last state of the derivatives
+        if (!converged)
+            m_thermo.setState(
+                mv_rhoi.data(), mv_X.tail(m_nT).data(), set_state_with_rhoi_T);
 
         return converged;
     }
@@ -278,6 +298,7 @@ public:
     void updateFunction(Eigen::VectorXd& v_X)
     {
         applyTolerance(v_X);
+        setNeutral(v_X.head(m_ns));
         // Comment: (+) If flux enters the volume.
         // Assuming the normal vector of the surface to be pointing from the
         // solid to the gas phase.
@@ -293,10 +314,15 @@ public:
             mv_rhoi.data(), v_X.tail(m_nT).data(), set_state_with_rhoi_T);
 
         // Diffusion Fluxes
-        mp_diff_vel_calc->computeDiffusionVelocities(
-            v_X.head(m_ns), mv_Vdiff);
-        applyTolerance(mv_Vdiff);
-        mv_f.head(m_ns) += mv_rhoi.cwiseProduct(mv_Vdiff);
+        if (mp_diff_vel_calc->hasDirectFluxes())
+            mp_diff_vel_calc->computeDiffusionFluxes(v_X.head(m_ns), mv_J);
+        else {
+            mp_diff_vel_calc->computeDiffusionVelocities(
+                v_X.head(m_ns), mv_Vdiff);
+            applyTolerance(mv_Vdiff);
+            mv_J = mv_rhoi.cwiseProduct(mv_Vdiff);
+        }
+        mv_f.head(m_ns) += mv_J;
 
         // Chemical Production Rates
         computeSurfaceReactionRates(mv_surf_reac_rates);
@@ -311,15 +337,37 @@ public:
         m_thermo.getEnthalpiesMass(mv_hi.data());
         double hmix = m_thermo.mixtureHMass();
 
-        mv_f(pos_E) +=
-           mv_hi.head(m_ns).dot(mv_Vdiff.cwiseProduct(mv_rhoi));
-        mv_f(pos_E) +=
+        const double conduction =
             mp_gas_heat_flux_calc->computeGasFourierHeatFlux(v_X.tail(m_nT));
+        mv_f(pos_E) += mv_hi.head(m_ns).dot(mv_J);
+        mv_f(pos_E) += conduction;
         mv_f(pos_E) += hmix*mass_blow;
+        m_heat = mv_hi.head(m_ns).cwiseAbs().dot(mv_J.cwiseAbs()) +
+            std::abs(conduction) + std::abs(hmix*mass_blow);
 
         // Radiation
-        if (mp_surf_rad != NULL)
-            mv_f(pos_E) -= mp_surf_rad->surfaceNetRadiativeHeatFlux();
+        if (mp_surf_rad != NULL) {
+            const double radiation = mp_surf_rad->surfaceNetRadiativeHeatFlux();
+            mv_f(pos_E) -= radiation;
+            m_heat += std::abs(radiation);
+        }
+    }
+
+//==============================================================================
+
+    // The size of the last step does not prove that the balances hold. Where the
+    // heat conductivity diverges, the derivatives are so large that the step can
+    // vanish away from the solution. Uses the fluxes of the last evaluation.
+    bool isBalanced() const
+    {
+        const double tol = 1.e-6;      // relative to the fluxes
+        const double min_mass = 1.e-8; // negligible mass flux in kg/m^2-s
+        const double min_heat = 1.e-2; // negligible heat flux in W/m^2
+
+        const double mass = mv_J.lpNorm<Eigen::Infinity>() +
+            mv_surf_reac_rates.lpNorm<Eigen::Infinity>();
+        return mv_f.head(m_ns).lpNorm<Eigen::Infinity>() <= tol*mass + min_mass &&
+            std::abs(mv_f(pos_E)) <= tol*m_heat + min_heat;
     }
 
 //==============================================================================
@@ -328,9 +376,14 @@ public:
     {
         // Perturbing Mass
         mv_f_unpert = mv_f;
-        for (int i_ns = 0; i_ns < m_ns; i_ns++){
+        m_net_charge = mv_charge.dot(v_X.head(m_ns));
+        m_excess = v_X.head(m_ns).sum() - 1.;
+
+        const int first = m_has_electrons ? 1 : 0;
+        m_jac.leftCols(first).setZero();
+        for (int i_ns = first; i_ns < m_ns; i_ns++){
             double X_unpert = v_X(i_ns);
-            double pert = m_pert_m;
+            double pert = perturbation(X_unpert, m_pert_m);
             v_X(i_ns) += pert;
 
             updateFunction(v_X);
@@ -341,6 +394,7 @@ public:
             // Unperturb mole fractions
             v_X(i_ns) = X_unpert;
         }
+        setNeutral(v_X.head(m_ns));
 
         // Perturbing Energy
         double T_pert = m_pert_T;
@@ -361,19 +415,91 @@ public:
 
     Eigen::VectorXd& systemSolution()
     {
+        // Factorizing a system with NaN can give a zero step, which would count
+        // as converged.
+        if (!mv_f_unpert.allFinite() || !m_jac.allFinite()) {
+            mv_dX.setConstant(std::numeric_limits<double>::quiet_NaN());
+            return mv_dX;
+        }
+
+        // Two-temperature gases without ions keep the original treatment
+        const bool is_balanced =
+            m_has_electrons || mp_diff_vel_calc->hasDirectFluxes();
         double a = m_jac.topLeftCorner(m_ns, m_ns).diagonal().maxCoeff();
+        if (is_balanced) {
+            // The step also returns the sum of the mole fractions to one, which
+            // keeps the pressure
+            a = m_jac.topLeftCorner(m_ns, m_ns).diagonal().cwiseAbs().maxCoeff();
+            mv_f_unpert.head(m_ns).array() += a*m_excess;
+        }
         m_jac.topLeftCorner(m_ns, m_ns) += a*Eigen::MatrixXd::Ones(m_ns,m_ns);
-        mv_dX.head(m_neqns) = m_jac.fullPivLu().solve(mv_f_unpert);
+        if (m_has_electrons) {
+            // Neutrality replaces the redundant electron balance
+            mv_f_unpert(0) = a*m_net_charge;
+            m_jac.row(0).setZero();
+            m_jac.row(0).head(m_ns) = a*mv_charge.transpose();
+        }
+        if (is_balanced) {
+            // The energy balance (W/m^2) can exceed the mass balances (kg/m^2-s),
+            // above all those of trace ions, by more than the precision. The
+            // factorization would then regard one of them as zero and the step
+            // could vanish away from the solution.
+            for (int i = 0; i < m_neqns; ++i) {
+                const double size = m_jac.row(i).lpNorm<Eigen::Infinity>();
+                if (size > 0.) {
+                    m_jac.row(i) /= size;
+                    mv_f_unpert(i) /= size;
+                }
+            }
+        }
+        const Eigen::FullPivLU<Eigen::MatrixXd> lu(m_jac);
+        mv_dX.head(m_neqns) = lu.solve(mv_f_unpert);
+        keepWarming(lu);
 
         if(!is_surf_in_thermal_eq)
             mv_dX.tail(m_nT-1).setConstant(0.);
         else
             mv_dX.tail(m_nT-1).setConstant(mv_dX(pos_E));
 
-        applyTolerance(mv_dX);
+        // The steps balance each other. Without the small ones that of the major
+        // species stays above the tolerance and repeats for ever.
+        if (!is_balanced)
+            applyTolerance(mv_dX);
 
         return mv_dX;
     }
+//==============================================================================
+
+    // Far below its solution a wall receives more heat the warmer it gets,
+    // because the conductivity of the gas grows. Newton's method then cools a
+    // wall which receives more heat than it gives off. It ends at the lowest
+    // temperature or at a false solution where the conductivity vanishes. Such a
+    // step is replaced by an equal one upward, at most doubling the temperature.
+    // The step of the mole fractions still solves the linearized mass balances.
+    void keepWarming(const Eigen::FullPivLU<Eigen::MatrixXd>& lu)
+    {
+        const double cooling = mv_dX(pos_E);
+        if (!(cooling > 0.))
+            return;
+
+        // Response to a unit of net heat. Its temperature is positive if the net
+        // heat grows with the temperature of the wall.
+        const Eigen::VectorXd unit =
+            lu.solve(Eigen::VectorXd::Unit(m_neqns, pos_E));
+        if (!(unit(pos_E) > 0.))
+            return;
+
+        const double warming = std::min(cooling, mv_X(pos_E));
+        mv_dX.head(m_neqns) -= (cooling + warming)/unit(pos_E)*unit;
+    }
+
+//==============================================================================
+
+    bool applyStep(Eigen::VectorXd& v_X, const Eigen::VectorXd& v_dX)
+    {
+        return applySurfaceNewtonStep(v_X, v_dX, m_ns, m_tol);
+    }
+
 //==============================================================================
 
     double norm() {
@@ -407,8 +533,12 @@ private:
         const Eigen::VectorXd& v_xi, const Eigen::VectorXd& v_T,
         Eigen::VectorXd& v_rhoi)
     {
+        // The last temperature is that of the free electrons
+        double T = v_T(pos_T_trans);
+        if (m_has_electrons)
+            T += v_xi(0)*(v_T(m_nT-1) - T);
     	v_rhoi = v_xi.cwiseProduct(m_thermo.speciesMw().matrix()) *
-    			  m_Psurf / (v_T(pos_T_trans) * RU);
+    			  m_Psurf / (T * RU);
     }
 //==============================================================================
 
@@ -424,6 +554,25 @@ private:
     inline void applyTolerance(Eigen::VectorXd& v_x) const {
         for (int i = 0; i < m_ns; i++)
             if (std::abs(v_x(i)) < m_tol) v_x(i) = 0.;
+    }
+//==============================================================================
+    // The electron mole fraction follows from the ions, because the wall balances
+    // do not determine the net charge. The diffusion fluxes carry no current and
+    // the surface reactions conserve charge, so the electron balance is the charge
+    // weighted sum of the others.
+    template <typename Vector>
+    void setNeutral(Vector&& v_x) const {
+        if (!m_has_electrons)
+            return;
+        // The mass flux of an absent species evaluates to zero whatever its
+        // gradient. A floor removes the false solution with a vanished ion.
+        v_x.tail(m_ns-1) = v_x.tail(m_ns-1).cwiseMax(1.e-16);
+        v_x(0) = std::max(0., mv_charge.tail(m_ns-1).dot(v_x.tail(m_ns-1)));
+    }
+
+    // Ions are often traces. The step must be small compared to them.
+    double perturbation(const double x, const double fixed) const {
+        return m_has_electrons ? std::max(1.e-4*x, 1.e-9) : fixed;
     }
 //==============================================================================
 private:
@@ -452,6 +601,7 @@ private:
 
     Eigen::VectorXd mv_wdot;
     Eigen::VectorXd mv_Vdiff;
+    Eigen::VectorXd mv_J; // diffusion mass fluxes
     Eigen::VectorXd mv_hi;
 
     Eigen::VectorXd mv_rhoi;
@@ -464,6 +614,12 @@ private:
     double m_pert_m;
     double m_pert_T;
     double m_tol;
+
+    const bool m_has_electrons;
+    Eigen::VectorXd mv_charge; // elementary charges per particle
+    double m_net_charge;       // elementary charges per gas particle
+    double m_excess;           // sum of the mole fractions minus one
+    double m_heat;             // sum of the absolute heat fluxes in W/m^2
 
     const double m_phi;
     const double m_h_v;

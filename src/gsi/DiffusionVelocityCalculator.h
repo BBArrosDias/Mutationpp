@@ -84,6 +84,33 @@ public:
         const Eigen::VectorXd& v_mole_frac,
         Eigen::VectorXd& v_diff_velocities);
 
+//==============================================================================
+    /*
+     * Function used to compute the diffusion mass fluxes for the same mole
+     * fraction gradients. A species which is absent on the surface keeps the
+     * flux driven by its gradient, while its density times its velocity is
+     * always zero. Valid only if hasDirectFluxes() is true. Driving forces
+     * which are not finite give fluxes of NaN.
+     *
+     * @param mole_frac mole fractions of the species on the surface, in the
+     *        state of the mixture. They are normalized, as those at the edge.
+     * @param on return diffusion mass fluxes in kg/m^2-s
+     *
+     */
+    void computeDiffusionFluxes(
+        const Eigen::VectorXd& v_mole_frac,
+        Eigen::VectorXd& v_diff_fluxes);
+
+//==============================================================================
+    /*
+     * Tells whether computeDiffusionFluxes can be used for the gas. This is the
+     * case for one temperature and no charged or condensed species. Otherwise
+     * the fluxes are density times velocity. That product is zero for a species
+     * which is absent on the surface, so a wrong surface without it looks
+     * balanced.
+     */
+    bool hasDirectFluxes() const { return m_has_direct_fluxes; }
+
 private:
     Mutation::Transport::Transport& m_transport;
 
@@ -92,6 +119,7 @@ private:
 
     double m_dx;
     bool m_is_diff_set;
+    bool m_has_direct_fluxes;
 };
 
     } // namespace GasSurfaceInteraction

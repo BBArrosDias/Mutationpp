@@ -72,13 +72,6 @@ public:
 //==============================================================================
 
     /**
-     * Default Destructor.
-     */
-    ~SolidProperties(){}
-
-//==============================================================================
-
-    /**
      * Virtual function which returns parameter phi defined as the ratio
      * between the virgin material density and the surface density minus 1.
      */
@@ -91,6 +84,8 @@ public:
      * equal to the one set in the gsi input file.
      */
     virtual double getEnthalpyVirginMaterial() const { return 0.; }
+
+    virtual ~SolidProperties() = default;
 };
 
     } // namespace GasSurfaceInteraction
