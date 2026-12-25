@@ -22,6 +22,26 @@
 #ifndef TEST_MACROS_H
 #define TEST_MACROS_H
 
+#include "mutation++.h"
+#include "Configuration.h"
+
+#include <string>
+
+/**
+ * Makes the library look for input files in the test data folder and restores
+ * the previous working directory at the end of its scope, so that the next test
+ * starts as if it ran alone.
+ */
+struct TestDataFolder {
+    std::string previous;
+    TestDataFolder() : previous(Mutation::GlobalOptions::workingDirectory()) {
+        Mutation::GlobalOptions::workingDirectory(TEST_DATA_FOLDER);
+    }
+    ~TestDataFolder() {
+        Mutation::GlobalOptions::workingDirectory(previous);
+    }
+};
+
 /**
  * Loops over mixtures, loads each mixture and runs __CODE__ in Catch SECTION
  * which is the name of the mixture.
@@ -39,7 +59,7 @@ std::string _names_[10] = {\
     "argon_CR_ChemNonEq1T",\
     "argon_CR_ChemNonEqTTv"\
 };\
-Mutation::GlobalOptions::workingDirectory(TEST_DATA_FOLDER);\
+const TestDataFolder _test_data_folder_;\
 for (int i = 0; i < 10; ++i) {\
     SECTION(_names_[i]) {\
         Mixture mix(_names_[i]);\
@@ -61,7 +81,7 @@ std::string _names_[5] = {\
     "smb_aircarbon11_RRHO_ChemNonEq1T",\
     "smb_o2_RRHO_ChemNonEq1T"\
 };\
-Mutation::GlobalOptions::workingDirectory(TEST_DATA_FOLDER);\
+const TestDataFolder _test_data_folder_;\
 for (int i = 0; i < 5; ++i) {\
     SECTION(_names_[i]) {\
         Mixture mix(_names_[i]);\

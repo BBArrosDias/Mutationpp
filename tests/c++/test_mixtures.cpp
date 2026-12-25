@@ -22,6 +22,7 @@
 #include <catch.hpp>
 #include "mutation++.h"
 #include "Configuration.h"
+#include "TestMacros.h"
 
 #include <memory>
 
@@ -31,7 +32,7 @@ using namespace Mutation;
 // Make sure mixture options are set correctly
 TEST_CASE("Mixture options", "[loading][mixtures]")
 {
-    GlobalOptions::workingDirectory(TEST_DATA_FOLDER);
+    const TestDataFolder test_data_folder;
 
     SECTION("Default options are set when using default constructor") {
         MixtureOptions opts;
@@ -125,7 +126,7 @@ void checkTestMixture(const std::string& name, int ns, int ne, int nr, bool he)
 
 TEST_CASE("Loading test mixtures", "[loading][mixtures]")
 {
-    GlobalOptions::workingDirectory(TEST_DATA_FOLDER);
+    const TestDataFolder test_data_folder;
 
     checkTestMixture("air11_NASA-7_ChemNonEq1T", 11, 3, 9, true);
     checkTestMixture("air11_NASA-9_ChemNonEq1T", 11, 3, 9, true);

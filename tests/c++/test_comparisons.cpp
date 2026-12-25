@@ -24,6 +24,7 @@
 #include "Configuration.h"
 #include "CompareFunc.h"
 #include "MatrixHelper.h"
+#include "TestMacros.h"
 
 #include <string>
 #include <Eigen/Dense>
@@ -44,7 +45,7 @@ void comparisonTest(const std::string& filename)
     REQUIRE(file.is_open());
 
     // Load the mixture
-    GlobalOptions::workingDirectory(TEST_DATA_FOLDER);
+    const TestDataFolder test_data_folder;
     std::string str;
     getline(file, str);
     Mixture mix(str);
