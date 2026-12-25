@@ -30,6 +30,7 @@
 #include "Species.h"
 #include "ParticleRRHO.h"
 #include "AutoRegistration.h"
+#include "ElectronicPartitionTable.h"
 #include "Functors.h"
 #include "LookupTable.h"
 #include "Utilities.h"
@@ -38,6 +39,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cassert>
+#include <memory>
 
 using namespace std;
 using namespace Mutation::Numerics;
@@ -104,10 +106,21 @@ class RrhoDB : public ThermoDB
 {
 public:
 
-    RrhoDB(int arg)
+    /// How electronic partition functions are evaluated.
+    enum ElectronicMethod {
+        LINEAR_TABLE, ///< linear interpolation of the three moments
+        DIRECT_SUM,   ///< sum over all levels at each new temperature
+        HERMITE_TABLE ///< derivative-consistent quintic interpolation
+    };
+
+    RrhoDB(int arg, ElectronicMethod method = LINEAR_TABLE)
         : ThermoDB(298.15, 101325.0), m_ns(0), m_na(0), m_nm(0),
           m_has_electron(false),
-          m_use_tables(true),
+          m_electronic_method(method),
+          // Nothing is allocated if the species cannot be loaded
+          mp_lnqtmw(NULL), mp_hform(NULL), mp_part_sst(NULL), mp_indices(NULL),
+          mp_rot_data(NULL), mp_nvib(NULL), mp_vib_temps(NULL), m_elec_data(),
+          mp_el_bfac_table(NULL), mp_el_bfacs(NULL),
           m_last_bfacs_T(0.0)
     { }
     
@@ -128,7 +141,7 @@ public:
         delete [] mp_part_sst;
         delete [] mp_el_bfacs;
         
-        if (m_use_tables) {
+        if (m_electronic_method == LINEAR_TABLE) {
             delete mp_el_bfac_table;
         }
     }
@@ -500,11 +513,7 @@ protected:
         IO::XmlElement::const_iterator species_iter = species_doc.root().begin();
         
         for ( ; species_iter != species_doc.root().end(); ++species_iter) {
-            // Add the species to the list
-            species.push_back(*species_iter);
-            
-            // We can also add all of the excited states as implicitly defined
-            // species
+            // A species without RRHO data is not available in this database
             IO::XmlElement::const_iterator rrho_iter =
                 species_iter->findTagWithAttribute(
                     "thermodynamics", "type", "RRHO");
@@ -512,6 +521,11 @@ protected:
             if (rrho_iter == species_iter->end())
                 continue;
             
+            // Add the species to the list
+            species.push_back(*species_iter);
+            
+            // We can also add all of the excited states as implicitly defined
+            // species
             Species& ground_state = species.back();
             ParticleRRHO rrho(*rrho_iter);
             for (size_t i = 0; i < rrho.nElectronicLevels(); ++i)
@@ -646,10 +660,19 @@ protected:
         m_elec_data.offset = (m_has_electron ? 1 : 0);
         m_elec_data.nheavy = m_na + m_nm;
         
-        if (m_use_tables) {
+        if (m_electronic_method == LINEAR_TABLE) {
             mp_el_bfac_table = new Mutation::Utilities::LookupTable
                 <double, double, ElecBFacsFunctor>(
                 50.0, 50000.0, 3*(m_na+m_nm), m_elec_data, 0.005);
+        } else if (m_electronic_method == HERMITE_TABLE) {
+            std::vector<std::vector<ElectronicPartitionTable::Level>> levels(
+                m_elec_data.nheavy);
+            const ElecLevel* p_level = m_elec_data.p_levels;
+            for (unsigned int i = 0; i < m_elec_data.nheavy; ++i)
+                for (int k = 0; k < m_elec_data.p_nelec[i]; ++k, ++p_level)
+                    levels[i].push_back({p_level->g, p_level->theta});
+            mp_hermite_table.reset(new ElectronicPartitionTable(levels));
+            m_electronic.resize(m_elec_data.nheavy);
         }
         
         mp_el_bfacs = new double [3*(m_na+m_nm)];
@@ -671,7 +694,9 @@ private:
         if (std::abs(1.0 - m_last_bfacs_T / T) < 1.0e-16)
             return;
 
-        if (m_use_tables)
+        if (m_electronic_method == HERMITE_TABLE)
+            mp_hermite_table->evaluate(T, m_electronic.data());
+        else if (m_electronic_method == LINEAR_TABLE)
             mp_el_bfac_table->lookup(T, mp_el_bfacs);
         else
             ElecBFacsFunctor()(T, mp_el_bfacs, m_elec_data);
@@ -711,6 +736,7 @@ private:
             sum = 0.0;
             for (int k = 0; k < mp_nvib[i]; ++k, ilevel++) {
                 fac1 = mp_vib_temps[ilevel] / Tv;
+                if (fac1 > 500.0) continue; // frozen, exp could overflow
                 fac2 = std::exp(fac1);
                 fac1 *= fac1*fac2;
                 fac2 -= 1.0;
@@ -729,6 +755,12 @@ private:
     {
         updateElecBoltzmannFactors(T);
         op(p_cp[0], 0.0);
+
+        if (m_electronic_method == HERMITE_TABLE) {
+            for (unsigned int i = 0; i < m_elec_data.nheavy; ++i)
+                op(p_cp[i+m_elec_data.offset], m_electronic[i].cv);
+            return;
+        }
 
         double* facs = mp_el_bfacs;
         for (unsigned int i = 0; i < m_elec_data.nheavy; ++i, facs += 3) {
@@ -788,6 +820,12 @@ private:
     {
         updateElecBoltzmannFactors(T);
         op(p_h[0], 0.0);
+
+        if (m_electronic_method == HERMITE_TABLE) {
+            for (unsigned int i = 0; i < m_elec_data.nheavy; ++i)
+                op(p_h[i+m_elec_data.offset], T*m_electronic[i].energy);
+            return;
+        }
 
         double* facs = mp_el_bfacs;
         for (int i = 0; i < m_elec_data.nheavy; ++i, facs += 3) {
@@ -856,6 +894,12 @@ private:
         updateElecBoltzmannFactors(T);
         op(p_s[0], 0.0);
 
+        if (m_electronic_method == HERMITE_TABLE) {
+            for (unsigned int i = 0; i < m_elec_data.nheavy; ++i)
+                op(p_s[i+m_elec_data.offset], m_electronic[i].energy + m_electronic[i].lnz);
+            return;
+        }
+
         double* facs = mp_el_bfacs;
         for (int i = 0; i < m_elec_data.nheavy; ++i, facs += 3) {
             if (facs[0] > 0)
@@ -873,7 +917,7 @@ private:
     int m_nm;
     
     bool m_has_electron;
-    bool m_use_tables;
+    const ElectronicMethod m_electronic_method;
     
     double* mp_lnqtmw;
     double* mp_hform;
@@ -888,6 +932,8 @@ private:
     ElectronicData m_elec_data;
     Mutation::Utilities::LookupTable<double, double, ElecBFacsFunctor>* mp_el_bfac_table;
     double* mp_el_bfacs;
+    std::unique_ptr<ElectronicPartitionTable> mp_hermite_table;
+    std::vector<ElectronicPartitionTable::Properties> m_electronic;
     double m_last_bfacs_T;
 
     //Mutation::Utilities::LookupTable<double, double, HelFunctor>* mp_hel_table;
@@ -902,6 +948,27 @@ private:
 
 // Register the RRHO model with the other thermodynamic databases
 Utilities::Config::ObjectProvider<RrhoDB, ThermoDB> rrhoDB("RRHO");
+
+// Linear interpolation of the electronic moments breaks the derivative
+// identity between their energy ratio and the heat capacity. Evaluate all
+// moments at the requested temperature for Jacobian-sensitive applications.
+class DirectRrhoDB final : public RrhoDB
+{
+public:
+    explicit DirectRrhoDB(int arg) : RrhoDB(arg, DIRECT_SUM) {}
+};
+
+Utilities::Config::ObjectProvider<DirectRrhoDB, ThermoDB> directRrhoDB("RRHO-Direct");
+
+// Experimental. Interpolates ln(Z) so that electronic energy, heat capacity and
+// entropy are derivatives of one function. See ElectronicPartitionTable.h.
+class HermiteRrhoDB final : public RrhoDB
+{
+public:
+    explicit HermiteRrhoDB(int arg) : RrhoDB(arg, HERMITE_TABLE) {}
+};
+
+Utilities::Config::ObjectProvider<HermiteRrhoDB, ThermoDB> hermiteRrhoDB("RRHO-Hermite");
 
     } // namespace Thermodynamics
 } // namespace Mutation
