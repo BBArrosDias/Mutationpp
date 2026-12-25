@@ -25,12 +25,19 @@
  * <http://www.gnu.org/licenses/>.
  */
 
-#include "StateModel.h"
+#include "CheckedStateModel.h"
 #include "AutoRegistration.h"
 #include "Thermodynamics.h"
 #include "Transport.h"
 
 #include <Eigen/Dense>
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <vector>
 
 using namespace Eigen;
 
@@ -46,14 +53,15 @@ using namespace Mutation::Utilities::Config;
  * Chemical Non-equilibrium 2-T StateModel. Thermal nonequilibrium with
  * T = Tr and Tv = Tel = Te with finite rate chemistry.
  */
-class ChemNonEqTTvStateModel : public StateModel
+class ChemNonEqTTvStateModel : public CheckedStateModel
 {
 public:
 
      //Mutation::Transfer::TransferModel* p_transfer_model;
 
     ChemNonEqTTvStateModel(const Thermodynamics& thermo)
-        : StateModel(thermo, 2, thermo.nSpecies())
+        : CheckedStateModel(thermo, 2, thermo.nSpecies()),
+          m_modes(4*thermo.nSpecies())
     {
         mp_work1 = new double [thermo.nSpecies()];
         mp_work2 = new double [thermo.nSpecies()];
@@ -73,6 +81,9 @@ public:
      * Sets the current state of the mixture.  Variable sets can be the
      * following:
      *   0: {species densities}, {total energy density, vib. energy density}
+     *      Energies without matching temperatures do not throw. The resulting
+     *      temperatures are then meaningless, but later updates are unaffected.
+     *      Use setCheckedState() to detect such input.
      *   1: {species densities} and {T, Tv}
      *   2: {species mass fractions} and {P, T, Tv} array
      */
@@ -101,7 +112,7 @@ public:
         switch (vars) {
         case 0: {
 
-            solveEnergies(p_mass, p_energy);
+            solveTemperatures(p_mass, p_energy, true);
 
             break;
         }
@@ -141,6 +152,72 @@ public:
         // Compute the pressure from T and rho_i
         if (vars != 2)
             m_P = conc * RU * (m_T + (m_Tv - m_T) * elec / conc);
+    }
+
+    /**
+     * Same update as setState() for valid input. Throws and keeps the previous
+     * state if an input is invalid or no temperatures match the energies.
+     */
+    bool setCheckedState(
+        const double* const p_mass, const double* const p_energy, const int vars)
+    {
+        if (vars < 0 || vars > 2)
+            throw InvalidInputError("variable set", vars)
+                << "ChemNonEqTTv accepts the variable sets 0, 1 and 2.";
+
+        const int ns = m_thermo.nSpecies();
+        const int nvalues = (vars == 2 ? 3 : 2);
+        auto reject = [&](const std::string& reason) {
+            std::ostringstream details;
+            details << std::setprecision(17) << reason
+                    << "\nT_initial [K]=" << m_T << ", Tv_initial [K]=" << m_Tv
+                    << (vars == 0 ? "\nrhoE, rhoEv [J/m^3]:" :
+                        vars == 1 ? "\nT, Tv [K]:" : "\nP [Pa], T, Tv [K]:");
+            for (int k = 0; k < nvalues; ++k)
+                details << " " << p_energy[k];
+            details << (vars == 2 ? "\nmass fractions:" : "\nrho [kg/m^3]:");
+            for (int i = 0; i < ns; ++i)
+                details << " " << m_thermo.speciesName(i) << "=" << p_mass[i];
+            throw Error("ChemNonEqTTv state") << details.str();
+        };
+
+        double conc = 0.0;
+        for (int i = 0; i < ns; ++i) {
+            if (!std::isfinite(p_mass[i]) || p_mass[i] < 0.0)
+                reject("Invalid amount of " + m_thermo.speciesName(i));
+            conc += p_mass[i] / m_thermo.speciesMw(i);
+        }
+        if (!(conc > 0.0) || !std::isfinite(conc))
+            reject("Empty or nonfinite composition");
+        for (int k = 0; k < nvalues; ++k)
+            if (!std::isfinite(p_energy[k]) || (vars != 0 && p_energy[k] <= 0.0))
+                reject(vars == 0 ? "Invalid energy" : "Invalid pressure or temperature");
+
+        if (vars == 2) {
+            setState(p_mass, p_energy, vars);
+            return false;
+        }
+
+        double temperatures[2] = {p_energy[0], p_energy[1]};
+        if (vars == 0) {
+            // The solvers use m_T and m_Tv as work variables.
+            const double oldT = m_T, oldTv = m_Tv;
+            const bool found = solveTemperatures(p_mass, p_energy, false);
+            temperatures[0] = m_T;
+            temperatures[1] = m_Tv;
+            m_T = oldT;
+            m_Tv = oldTv;
+            if (!found)
+                reject("No temperatures match the energies");
+        }
+
+        // The pressure lies between these two values.
+        const double low = std::min(temperatures[0], temperatures[1])*conc*RU;
+        const double high = std::max(temperatures[0], temperatures[1])*conc*RU;
+        if (!(low > 0.0) || !std::isfinite(high))
+            reject("Invalid pressure");
+        setState(p_mass, temperatures, 1);
+        return false;
     }
 
     /**
@@ -247,14 +324,43 @@ public:
      	p_tag[3] = 0; p_tag[8] = 1; // Vibration excitation
      	p_tag[4] = 0; p_tag[9] = 1; // Electronic excitation
     }
+    /**
+     * Finds the temperatures which match the energies. If there are none, m_T
+     * and m_Tv keep the last values of the first solver.
+     *
+     * @param warn - print a message if the first solver reached its limit and
+     *               the second one failed as well
+     * @return true if usable temperatures match the energies
+     */
+    bool solveTemperatures(
+        const double* const p_rhoi, const double* const p_rhoe, const bool warn)
+    {
+        double unconverged = 0.0;
+        if (solveEnergies(p_rhoi, p_rhoe, unconverged))
+            return true;
+
+        const double T = m_T, Tv = m_Tv;
+        if (solveSeparately(p_rhoi, p_rhoe))
+            return true;
+
+        m_T = T;
+        m_Tv = Tv;
+        if (warn && unconverged != 0.0) // or NaN
+            std::cout << "Warning, didn't converge temperatures: f = " << unconverged << std::endl;
+        return false;
+    }
+
   /**
   * @brief Get temperatures from total energy by solving a non-linear system
   *
   * @param p_rhoi - "vector of the partial densities
   * @param p_rhoe - total and internal mass energy
+  * @param unconverged - residual if the iteration limit is reached
+  * @return true if usable temperatures match the energies
   */
 
-    void solveEnergies(const double* const p_rhoi, const double* const p_rhoe)
+    bool solveEnergies(
+        const double* const p_rhoi, const double* const p_rhoe, double& unconverged)
     {
         // This line is required to have perfect numerical jacobians...
         //m_T = m_Tv = 500.0;
@@ -296,7 +402,100 @@ public:
         }
 
         if (i == imax)
-            std::cout << "Warning, didn't converge temperatures: f = " << f.norm() << std::endl;
+            unconverged = f.norm();
+
+        // False for NaN and overflow. There are no vibrational data below 10 K.
+        const double tol = rtol*emix.norm() + atol;
+        return std::isfinite(tol) && f.norm() <= tol && m_T > 0.0 && m_Tv >= 10.0;
+    }
+
+    /**
+     * Second attempt for solveEnergies(). The energy rhoE - rhoEv depends on T
+     * alone and rhoEv on Tv alone, so that each temperature can be bracketed.
+     * Fixed starting points make the result independent of the previous state.
+     * If rhoEv is too small to determine Tv, the result is Tv = T.
+     */
+    bool solveSeparately(const double* const p_rhoi, const double* const p_rhoe)
+    {
+        double density = 0.0;
+        for (int i = 0; i < m_thermo.nSpecies(); ++i)
+            density += p_rhoi[i];
+        // Same tolerance as solveEnergies(), per unit volume
+        const double tol = 1.0e-12*(std::hypot(p_rhoe[0], p_rhoe[1]) + density);
+        if (!std::isfinite(tol))
+            return false;
+
+        m_T = m_Tv = 300.0;
+        if (!solveMode(0, m_T, p_rhoi, p_rhoe[0] - p_rhoe[1], tol, 1.0))
+            return false;
+
+        // The electronic energies are tabulated from 50 K.
+        m_Tv = std::max(m_T, 50.0);
+        return solveMode(1, m_Tv, p_rhoi, p_rhoe[1], tol, 50.0);
+    }
+
+    /**
+     * Solves for the temperature of the heavy particles (mode 0) or of the
+     * vibronic energy (mode 1) between the lower bound and 10^6 K. Bisection in
+     * log(T) replaces a Newton step which leaves the bracket or follows a step
+     * that did not halve the residual. The latter breaks cycles in the bracket.
+     *
+     * @param T - m_T or m_Tv, starting point on input
+     * @param target - energy density of the mode in J/m^3
+     */
+    bool solveMode(
+        const int mode, double& T, const double* const p_rhoi, const double target,
+        const double tol, double lower)
+    {
+        const int ns = m_thermo.nSpecies();
+        double* const p_e = m_modes.data();
+        double* const p_cv = p_e + 2*ns;
+        double upper = 1.0e6;
+        double previous = std::numeric_limits<double>::infinity();
+        bool checkedLower = false;
+
+        for (int iter = 0; iter < 200; ++iter) {
+            getEnergiesMass(p_e);
+            getCvsMass(p_cv);
+            double f = -target, cv = 0.0, scale = 0.0;
+            for (int i = 0; i < ns; ++i) {
+                const double e = (mode == 0 ? p_e[i] - p_e[i+ns] : p_e[i+ns]);
+                f += p_rhoi[i]*e;
+                cv += p_rhoi[i]*p_cv[i+mode*ns];
+                scale += p_rhoi[i]*std::abs(e);
+                // Terms of this size cancel in the heavy particle energy.
+                if (mode == 0)
+                    scale += p_rhoi[i]*RU*T/m_thermo.speciesMw(i);
+            }
+
+            // The tolerance falls below round-off where the energy crosses zero.
+            const double roundoff =
+                (ns + 4)*std::numeric_limits<double>::epsilon()*scale;
+            if (std::abs(f) <= std::max(tol, roundoff))
+                return true;
+
+            if (f > 0.0) {
+                upper = T;
+            } else {
+                lower = T;
+                checkedLower = true;
+            }
+            if (!(lower < upper))
+                return false;
+
+            double next = T - f/cv;
+            if (next <= lower && !checkedLower) {
+                next = lower;
+                checkedLower = true;
+            } else if (!(next > lower && next < upper) ||
+                       std::abs(f) > 0.5*previous)
+                next = std::sqrt(lower*upper);
+            if (next == T)
+                return false;
+            T = next;
+            previous = std::abs(f);
+        }
+        return false;
     }
 
 
@@ -305,6 +504,8 @@ private:
     double* mp_work2;
     double* mp_work3;
     double* mp_work4;
+
+    std::vector<double> m_modes; // species mode energies, then heat capacities
 
 }; // class ChemNonEqStateModel
 

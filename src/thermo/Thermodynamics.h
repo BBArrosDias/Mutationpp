@@ -303,10 +303,30 @@ public:
     /**
      * Sets the state of the mixture using the StateModel belonging to the
      * mixture.  The input variables depend on the type of StateModel being
-     * used.
+     * used. ChemNonEq1T with vars=0 takes partial densities (kg/m³) and
+     * internal energy density (J/m³). Its primitive inputs require a nonempty
+     * nonnegative composition and positive temperature and pressure.
+     * A finite target below the energy at 50 K yields a clipped 50 K state.
+     * Invalid input or other failed temperature recovery throws Mutation::Error
+     * and preserves the previous ChemNonEq1T state. ChemNonEqTTv does not
+     * throw for energies without matching temperatures and publishes a
+     * meaningless state. Use setStateWithStatus to detect such input.
      */
     void setState(
         const double* const p_v1, const double* const p_v2, const int vars = 0);
+
+    enum class StateUpdate { Accepted, Clipped };
+
+    /**
+     * Same update as setState with a verdict on the result. With ChemNonEq1T
+     * and ChemNonEqTTv, invalid input and energies without matching
+     * temperatures throw Mutation::Error and the previous state is kept.
+     * Clipped denotes only the ChemNonEq1T energy floor, including repeated
+     * clips without a warning. ChemNonEqTTv has no floor and rejects such
+     * energies. The equilibrium models are not verified.
+     */
+    StateUpdate setStateWithStatus(
+        const double* p_v1, const double* p_v2, int vars = 0);
         
     /**
      * Computes the equilibrium composition of the mixture at the given fixed

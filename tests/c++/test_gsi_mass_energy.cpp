@@ -32,7 +32,7 @@ using namespace Eigen;
 TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
 {
     const double tol = std::numeric_limits<double>::epsilon();
-    Mutation::GlobalOptions::workingDirectory(TEST_DATA_FOLDER);
+    const TestDataFolder test_data_folder;
 
     SECTION("Inert Surface in Radiative Equilibrium.")
     {
@@ -113,6 +113,7 @@ TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
         F.tail(nT) = lambda.cwiseProduct(dTdx) + q_srad;
 
         // Compute error
+        REQUIRE(F.allFinite());
         double err = F.lpNorm<Infinity>();
         CHECK(err == Approx(0.0).margin(tol));
     }
@@ -206,6 +207,7 @@ TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
         F.tail(nT) = lambda.cwiseProduct(dTdx) + q_srad + v_hi_rhoi_vi;
 
         // Compute error
+        REQUIRE(F.allFinite());
         double err = F.lpNorm<Infinity>();
         CHECK(err == Approx(0.0).margin(tol));
     }
@@ -304,6 +306,7 @@ TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
             v_hi_rhoi_vi;
 
         // Compute error
+        REQUIRE(F.allFinite());
         double err = F.lpNorm<Infinity>();
         CHECK(err == Approx(0.0).margin(tol));
     }
@@ -311,7 +314,12 @@ TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
     SECTION("Mass and Energy Balance with Two Temperatures at Equilibrium."){
         // Mixture
         MixtureOptions opts("seb_aircarbon11_ablation_NASA9_ChemNonEqTTv");
+        // The original NASA fixture lacks separate mode energies. Retain
+        // its species and wall chemistry for the mode-resolved balance.
+        REQUIRE_THROWS_AS((void)Mixture(opts), Mutation::InvalidInputError);
+        opts.setThermodynamicDatabase("RRHO");
         Mixture mix(opts);
+        REQUIRE(mix.nEnergyEqns() == 2);
 
         // Setting up
         const size_t set_state_with_rhoi_T = 1;
@@ -398,10 +406,10 @@ TEST_CASE("Solution of the MassEnergyBalanceSolver is converged.", "[gsi]")
         // Building balance functions
         VectorXd F(neq);
         F.head(ns) = (rhoi_s/rho)*mblow + rhoi_s.cwiseProduct(vdi) - wdot;
-        F(nE) = -lambda.dot(dTdx) - q_srad + mblow*h - v_hi_rhoi_vi;
-        F.tail(nT-1).setConstant(0.);
+        F(ns) = -lambda.dot(dTdx) - q_srad + mblow*h - v_hi_rhoi_vi;
 
         // Compute error
+        REQUIRE(F.allFinite());
         double err = F.lpNorm<Infinity>();
         CHECK(err == Approx(0.0).margin(tol));
     }

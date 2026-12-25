@@ -25,7 +25,11 @@
  * <http://www.gnu.org/licenses/>.
  */
 
-#include "StateModel.h"
+#include <cstdio>
+#include <iomanip>
+#include <sstream>
+#include <vector>
+#include "CheckedStateModel.h"
 #include "Thermodynamics.h"
 #include "Transport.h"
 
@@ -38,12 +42,12 @@ namespace Mutation {
  * Chemical Non-equilibrium StateModel.  Mixture is in thermal equilibrium but
  * chemistry source terms are finite-rate.
  */
-class ChemNonEqStateModel : public StateModel
+class ChemNonEqStateModel : public CheckedStateModel
 {
 public:
 
     ChemNonEqStateModel(const Thermodynamics& thermo)
-        : StateModel(thermo, 1, thermo.nSpecies())
+        : CheckedStateModel(thermo, 1, thermo.nSpecies()), m_trial(thermo.nSpecies())
     {
         mp_work = new double [thermo.nSpecies()];
     }
@@ -56,7 +60,9 @@ public:
     /**
      * Sets the current state of the mixture.  Variable sets can be the
      * following:
-     *   0: conserved variables (species densities, total energy density)
+     *   0: conserved variables (species densities, internal energy density).
+     *      Targets below the energy at 50 K give a 50 K state. The caller's
+     *      energy input remains unchanged and may differ from the state energy.
      *   1: primitive set 1 (species densities, mixture temperature)
      *   2: primitive set 2 (species mass fractions, {P, T} array)
      */
@@ -66,41 +72,72 @@ public:
     {
         const int ns = m_thermo.nSpecies();
 
+        // A rejected update must leave X, Y, P and all
+        // temperatures consistent for a retry with a smaller time step.
+        double* const concentrations = m_trial.data();
+        double trialT = m_T;
+        bool clipped = false;
+        double residual = std::numeric_limits<double>::quiet_NaN();
+        auto reject = [&](const char* reason) {
+            if (vars != 0)
+                throw Error("ChemNonEq1T primitive state") << reason;
+            std::ostringstream details;
+            details << std::setprecision(17) << reason
+                    << "\nT_initial [K]=" << m_T << ", T_trial [K]=" << trialT
+                    << ", rhoE [J/m^3]=" << p_energy[0]
+                    << ", residual [J/m^3]=" << residual << "\nrho [kg/m^3]:";
+            for (int i = 0; i < ns; ++i)
+                details << " " << m_thermo.speciesName(i) << "=" << p_mass[i];
+            throw Error("ChemNonEq1T energy recovery") << details.str();
+        };
+
         // Compute the species concentrations which are used throughout this
         // method regardless of variable set.  Note that in the case where
         // the p_mass vector is mass fractions, this is just dividing by the
         // molecular weights as the first step in converting to mole fractions.
         double conc = 0.0;
         for (int i = 0; i < ns; ++i) {
-            // Check that species densities are at least positive
-            assert(p_mass[i] >= 0.0);
-            mp_X[i] = std::max(p_mass[i] / m_thermo.speciesMw(i), 0.0);
-            conc += mp_X[i];
+            if (!std::isfinite(p_mass[i]) || p_mass[i] < 0.)
+                reject(vars == 2 ? "Invalid mass fraction" : "Invalid partial density");
+            concentrations[i] = p_mass[i] / m_thermo.speciesMw(i);
+            conc += concentrations[i];
         }
 
         // Compute the temperature and pressure and make sure the variable set
         // is implemented
+        if (!(conc > 0.) || !std::isfinite(conc))
+            reject("Empty or nonfinite composition");
+        double trialP;
         switch (vars) {
         case 0:
-            // Solve energy equation for temperature
-            getTFromRhoE(
-                Cp(m_thermo), H(m_thermo), p_energy[0], m_T, mp_work, -conc);
-            m_P = RU * m_T * conc;
+            if (!std::isfinite(p_energy[0]))
+                reject("Invalid energy");
+            if (!getTFromRhoE(Cp(m_thermo), H(m_thermo), p_energy[0], trialT,
+                    mp_work, -conc, 1.e-12, 1.e-12, 100, concentrations, &residual)) {
+                // Only clip when the solver evaluated the lower bound and
+                // found a finite excess of internal energy there.
+                if (trialT != 50. || !std::isfinite(residual) || residual <= 0.)
+                    reject("Temperature solve failed");
+                clipped = true;
+                if (!m_warnedAboutFloor) {
+                    std::fprintf(stderr, "Mutation++ warning: ChemNonEq1T clipped "
+                        "temperature to 50 K. rhoE=%.17g J/m^3, energy excess="
+                        "%.17g J/m^3. Further clips on this mixture are silent.\n",
+                        p_energy[0], residual);
+                    m_warnedAboutFloor = true;
+                }
+            }
+            trialP = RU * trialT * conc;
             break;
 
         case 1:
-            // Check that temperature is at least positive
-            assert(p_energy[0] > 0.0 && "Temperature is negative!");
-            m_T = p_energy[0];
-            m_P = RU * m_T * conc;
+            trialT = p_energy[0];
+            trialP = RU * trialT * conc;
             break;
 
         case 2:
-            // Check temperature and pressure are positive
-            assert(p_energy[0] > 0.0 && "Pressure is negative!");
-            assert(p_energy[1] > 0.0 && "Temperature is negative!");
-            m_P = p_energy[0];
-            m_T = p_energy[1];
+            trialP = p_energy[0];
+            trialT = p_energy[1];
             break;
 
         default:
@@ -112,12 +149,24 @@ public:
                 << "  2: (species mass fractions, pressure and temperature)";
         }
 
-        // All other temperatures are the same
-        m_Tr = m_Tv = m_Tel = m_Te = m_T;
+        if (!(trialT > 0.) || !std::isfinite(trialT))
+            reject("Invalid temperature");
+        if (!(trialP > 0.) || !std::isfinite(trialP))
+            reject("Invalid pressure");
 
-        // Compute the species mole fractions
+        m_T = m_Tr = m_Tv = m_Tel = m_Te = trialT;
+        m_P = trialP;
+        m_clipped = clipped;
         for (int i = 0; i < ns; ++i)
-            mp_X[i] /= conc;
+            mp_X[i] = concentrations[i] / conc;
+    }
+
+    /// setState() already verifies its result.
+    bool setCheckedState(
+        const double* const p_mass, const double* const p_energy, const int vars)
+    {
+        setState(p_mass, p_energy, vars);
+        return m_clipped;
     }
 
     void getTemperatures(double* const p_T) const {
@@ -193,6 +242,9 @@ private:
 
 private:
 
+    std::vector<double> m_trial;
+    bool m_warnedAboutFloor = false;
+    bool m_clipped = false;
     double* mp_work;
 
 }; // class ChemNonEqStateModel

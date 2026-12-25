@@ -29,6 +29,8 @@
 #define THERMO_STATE_MODEL_H
 
 
+#include <cmath>
+#include <limits>
 #include "Kinetics.h"
 #include "TransferModel.h"
 
@@ -81,6 +83,7 @@ public:
     {
         m_T = m_Tr = m_Tv = m_Tel = m_Te = 300.0;
         m_P = 0.0;
+        m_B = 0.0;
         mp_X = new double [m_thermo.nSpecies()];
         for (int i = 0; i < thermo.nSpecies(); ++i)
             mp_X[i] = 0.0;
@@ -189,12 +192,14 @@ public:
      */
     void equilibrate(double T, double P, double* const p_Xe = NULL)
     {
-        // Compute the equilibrium composition
-        if (p_Xe == NULL)
-            m_thermo.equilSolver()->equilibrate(
-                T, P, m_thermo.getDefaultComposition(), mp_X);
-        else
-            m_thermo.equilSolver()->equilibrate(T, P, p_Xe, mp_X);
+        const double* elements = p_Xe ? p_Xe : m_thermo.getDefaultComposition();
+        // Publish the composition only after a successful solve.
+        Eigen::VectorXd trial(m_thermo.nSpecies());
+        const auto status = m_thermo.equilSolver()->equilibrate(
+            T, P, elements, trial.data());
+        if (status.first < 0)
+            throw Error("Equilibrium failure") << "T = " << T << " K, P = " << P << " Pa";
+        std::copy(trial.data(), trial.data()+trial.size(), mp_X);
 
         // Set the temperature and pressure
         m_T = m_Te = m_Tr = m_Tv = m_Tel = T;
@@ -320,7 +325,9 @@ protected:
      * @param rtol      relative tolerance, \f$\epsilon_r\f$, on \f$f\f$
      * @param max_iters maximum number of iterations (warns user if exceeded)
      *
-     * @return false if max iterations exceeded, true otherwise
+     * @param concentrations optional trial molar densities in place of mp_X
+     * @param residual optional final energy mismatch in J/m³
+     * @return true only on convergence at or above 50 K
      */
     template <typename CpProvider, typename HProvider>
     bool getTFromRhoE(
@@ -332,59 +339,69 @@ protected:
         const double alpha = 0.0,
         const double atol = 1.0e-12,
         const double rtol = 1.0e-12,
-        const int max_iters = 100)
+        const int max_iters = 100,
+        const double* concentrations = nullptr,
+        double* residual = nullptr)
     {
-        using std::cerr;
         const int ns = m_thermo.nSpecies();
-        const double rhoe_over_Ru = rhoe/RU;
-        const double tol = rtol*std::abs(rhoe_over_Ru) + atol;
+        const double* c = concentrations ? concentrations : mp_X;
+        const double target = rhoe/RU;
+        const double tol = rtol*std::abs(target) + atol;
+        const double floor = 50.;
+        double lower = floor, upper = std::numeric_limits<double>::infinity();
+        double previous = std::numeric_limits<double>::infinity();
+        bool floorChecked = false;
+        if (!std::isfinite(target)) return false;
+        if (!std::isfinite(T) || T < floor) T = floor;
 
-        double f, fp, dT;
-
-        // Compute initial value of f
-        h(T, p_work);
-        f = alpha;
-        for (int i = 0; i < ns; ++i)
-            f += mp_X[i]*p_work[i];
-        f = T*f - rhoe_over_Ru;
-
-        int iter = 0;
-        //cout << iter << " " << f << " " << T << endl;
-        while (std::abs(f) > tol) {
-            // Check for max iterations
-            if (iter++ == max_iters) {
-                std::cerr << "Exceeded max iterations when computing temperature!\n";
-                std::cerr << "res = " << f / rhoe_over_Ru << ", T = " << T << std::endl;
-                return false;
-            }
-
-            // Compute df/dT
-            cp(T, p_work);
-            fp = alpha;
-            for (int i = 0; i < ns; ++i)
-                fp += mp_X[i]*p_work[i];
-
-            // Update T
-            dT = f/fp;
-            if (std::abs(T - 50.0) < 1.0e-10 && dT > 0) {
-                std::cerr << "Clamping T at 50 K, energy is too low for the "
-                     << "given species densities..." << std::endl;
-                return false;
-            }
-            while (T - dT < 50.0) dT *= 0.5; // prevent non-positive T
-            T -= dT;
-
-            // Recompute f
+        // At fixed composition positive heat capacity makes energy increasing.
+        // Retain a bracket as soon as the residual changes sign.
+        for (int iter = 0; iter <= max_iters; ++iter) {
             h(T, p_work);
-            f = alpha;
-            for (int i = 0; i < ns; ++i)
-                f += mp_X[i]*p_work[i];
-            f = T*f - rhoe_over_Ru;
-            //cout << iter << " " << f << " " << T << endl;
-        }
+            double f = alpha;
+            double magnitude = std::abs(alpha);
+            for (int i = 0; i < ns; ++i) {
+                const double term = c[i]*p_work[i];
+                magnitude += std::abs(term);
+                f += term;
+            }
+            f = T*f - target;
+            if (residual) *residual = f*RU;
+            if (!std::isfinite(f)) return false;
+            // Near zero internal energy the enthalpy and pressure terms
+            // cancel. Bound summation roundoff using their unsigned scale.
+            const double roundoff = (ns+4)*std::numeric_limits<double>::epsilon()
+                                  * magnitude*T;
+            if (!std::isfinite(roundoff)) return false;
+            if (std::abs(f) <= std::max(tol, roundoff)) return true;
+            if (iter == max_iters || (T == floor && f > 0.)) return false;
 
-        // Let the user know if we converged or not
-        return true;
+            if (T == floor) floorChecked = true;
+            if (f > 0.) upper = T;
+            else lower = T;
+            cp(T, p_work);
+            double fp = alpha;
+            for (int i = 0; i < ns; ++i)
+                fp += c[i]*p_work[i];
+
+            // Around a peak of the heat capacity Newton can alternate between
+            // two points inside the interval. Solves of up to 20 iterations
+            // are not affected by this test.
+            const bool stalled = iter >= 20 && std::abs(f) > .5*previous;
+            previous = std::abs(f);
+
+            // Probe the lower bound directly on undershoot. Once bracketed,
+            // bisect if Newton would leave the interval or cannot progress.
+            double next = T;
+            if (fp > 0. && std::isfinite(fp)) next = T - f/fp;
+            if (next <= floor && lower == floor && !floorChecked)
+                next = floor;
+            else if (stalled || !std::isfinite(next) || next <= lower || next >= upper)
+                next = std::isfinite(upper) ? lower + .5*(upper-lower) : 2.*T;
+            if (!std::isfinite(next) || next == T) return false;
+            T = next;
+        }
+        return false;
     }
 
 protected:

@@ -26,7 +26,7 @@
  */
 
 #include "Thermodynamics.h"
-#include "StateModel.h"
+#include "CheckedStateModel.h"
 #include "Utilities.h"
 #include "Composition.h"
 
@@ -50,6 +50,14 @@ Thermodynamics::Thermodynamics(
     : mp_work1(NULL), mp_work2(NULL), mp_wrkcp(NULL), mp_default_composition(NULL),
       m_has_electrons(false), m_natoms(0), m_nmolecules(0)
 {
+    // NasaDB supplies totals only. Its zero mode outputs would give
+    // ChemNonEqTTv an invalid heat capacity during energy recovery.
+    if (state_model == "ChemNonEqTTv" &&
+        (thermo_db == "NASA-7" || thermo_db == "NASA-9" || thermo_db == "NASA-9-New"))
+        throw InvalidInputError("thermodynamic database", thermo_db)
+            << "ChemNonEqTTv requires separate mode energies and heat capacities. "
+            << "Use RRHO or RRHO-Direct, or select ChemNonEq1T for NASA polynomials.";
+
     try {
         // Load the thermodynamic database
         mp_thermodb = Config::Factory<ThermoDB>::create(thermo_db, 0);
@@ -108,7 +116,7 @@ Thermodynamics::Thermodynamics(
     } catch (Error& e) {
         // Can't save this, fail gracefully
         delete mp_thermodb;
-        delete mp_default_composition;
+        delete [] mp_default_composition;
         delete mp_equil;
 
         // Add a bit more info to the error message
@@ -180,6 +188,22 @@ void Thermodynamics::setState(
 {
     mp_state->setState(p_v1, p_v2, vars);
     convert<X_TO_Y>(X(), mp_y);
+}
+
+//==============================================================================
+
+Thermodynamics::StateUpdate Thermodynamics::setStateWithStatus(
+    const double* p_v1, const double* p_v2, int vars)
+{
+    auto* const p_model = dynamic_cast<CheckedStateModel*>(mp_state);
+    if (p_model == nullptr) {
+        setState(p_v1, p_v2, vars);
+        return StateUpdate::Accepted;
+    }
+
+    const bool clipped = p_model->setCheckedState(p_v1, p_v2, vars);
+    convert<X_TO_Y>(X(), mp_y);
+    return clipped ? StateUpdate::Clipped : StateUpdate::Accepted;
 }
 
 //==============================================================================
@@ -1135,7 +1159,8 @@ void Thermodynamics::surfaceMassBalance(
     
     // Compute equilibrium
     convert<YE_TO_XE>(p_Xw, p_Xw);
-    equilibriumComposition(T, P, p_Xw, p_X, IN_PHASE);
+    if (equilibriumComposition(T, P, p_Xw, p_X, IN_PHASE).first < 0)
+        throw Error("Equilibrium failure") << "Could not compute the wall composition.";
     
     // Compute the gas mass fractions at the wall
     double mwg = 0.0;
