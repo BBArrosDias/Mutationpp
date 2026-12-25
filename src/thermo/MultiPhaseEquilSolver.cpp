@@ -31,6 +31,7 @@
 #include "lp.h"
 
 #include <set>
+#include <limits>
 #include <utility>
 #include <iostream>
 #include <fstream>
@@ -120,11 +121,9 @@ void MultiPhaseEquilSolver::Solution::initialize(int np, int nc, int ns)
 
 //==============================================================================
 
-bool MultiPhaseEquilSolver::Solution::setupOrdering(
+void MultiPhaseEquilSolver::Solution::setupOrdering(
         int* species_group, bool* zero_constraint)
 {
-    static std::vector<int> previous_order(m_np+m_nc+4, 0);
-
     // Count the number of species in each group and order the species such that
     // the groups are contiguous
     for (int i = 0; i < m_np+2; ++i)
@@ -158,31 +157,6 @@ bool MultiPhaseEquilSolver::Solution::setupOrdering(
             removePhase(i);
         i--;
     }
-
-    // Check and see if the ordering information has changed since the last call
-    // Note this assumes that any change in species order garuntees at least one
-    // of the following will change also: npr, ncr, sizes of each group, or
-    // ordering of constraints.
-    bool order_change =
-            (previous_order[0] != m_npr) && (previous_order[1] != m_ncr);
-    if (!order_change) {
-        for (int i = 0; i < m_np+2; ++i)
-            order_change |= (previous_order[i+2] != mp_sizes[i]);
-        for (int i = 0; i < m_nc; ++i)
-            order_change |= (previous_order[i+4+m_np] != mp_cir[i]);
-    }
-
-    // Save the new ordering information
-    if (order_change) {
-        previous_order[0] = m_npr;
-        previous_order[1] = m_ncr;
-        for (int i = 0; i < m_np+2; ++i)
-            previous_order[i+2] = mp_sizes[i];
-        for (int i = 0; i < m_nc; ++i)
-            previous_order[i+4+m_np] = mp_cir[i];
-    }
-
-    return order_change;
 }
 
 //==============================================================================
@@ -236,7 +210,7 @@ MultiPhaseEquilSolver::Solution::operator=(const Solution& state)
     m_nsr = state.m_nsr;
 
     if (state.m_dsize > m_dsize) {
-        if (mp_ddata != NULL) delete mp_ddata;
+        if (mp_ddata != NULL) delete [] mp_ddata;
         mp_ddata  = new double [state.m_dsize];
         mp_g      = mp_ddata;
         mp_y      = mp_g+m_ns;
@@ -246,7 +220,7 @@ MultiPhaseEquilSolver::Solution::operator=(const Solution& state)
     m_dsize = state.m_dsize;
 
     if (state.m_isize > m_isize) {
-        if (mp_idata != NULL) delete mp_idata;
+        if (mp_idata != NULL) delete [] mp_idata;
         mp_idata = new int [state.m_isize];
         mp_sizes = mp_idata;
         mp_sjr   = mp_sizes+m_np+2;
@@ -278,10 +252,10 @@ int MultiPhaseEquilSolver::Solution::removePhase(int phase)
     // to the right to make the non-empty species list contiguous
     const int size = mp_sizes[phase+1] - mp_sizes[phase];
     if (phase != m_npr-1) {
-        int temp [size];
+        std::vector<int> temp(size);
 
         // First copy the phase to be removed into temporary array
-        int* ip = temp;
+        int* ip = temp.data();
         for (int j = mp_sizes[phase]; j < mp_sizes[phase+1]; ++j)
             *ip++ = mp_sjr[j];
 
@@ -294,7 +268,7 @@ int MultiPhaseEquilSolver::Solution::removePhase(int phase)
         // determined species)
         for (int m = phase+1; m < m_np; ++m)
             mp_sizes[m] = mp_sizes[m+1] - size;
-        ip = temp;
+        ip = temp.data();
         for (int j = mp_sizes[m_np-1]; j < mp_sizes[m_np]; ++j)
             mp_sjr[j] = *ip++;
 
@@ -331,10 +305,10 @@ int MultiPhaseEquilSolver::Solution::addPhase(int phase)
     // it to the front
     int size = mp_sizes[phase+1] - mp_sizes[phase];
     if (phase > m_npr) {
-        int temp [size];
+        std::vector<int> temp(size);
 
         // First copy the phase to be added into temporary array
-        int* p = temp;
+        int* p = temp.data();
         for (int i = mp_sizes[phase]; i < mp_sizes[phase+1]; ++i)
             *p++ = mp_sjr[i];
 
@@ -346,7 +320,7 @@ int MultiPhaseEquilSolver::Solution::addPhase(int phase)
         // Place the added phase at the end of the included list
         for (int i = phase+1; i > m_npr; --i)
             mp_sizes[i] = mp_sizes[i-1] + size;
-        p = temp;
+        p = temp.data();
         for (int i = mp_sizes[m_npr]; i < mp_sizes[m_npr+1]; ++i)
             mp_sjr[i] = *p++;
     }
@@ -363,11 +337,11 @@ int MultiPhaseEquilSolver::Solution::addPhase(int phase)
 int MultiPhaseEquilSolver::Solution::checkCondensedPhase(
         const MatrixXd& B)
 {
-    if (m_np <= m_ncr)
+    if (m_np == m_npr)
         return -1;
 
     int    min_m   = -1;
-    double min_sum = 0.0;
+    double min_sum = -ms_eps_abs;
 
     for (int m = m_npr; m < m_np; ++m) {
         for (int j = mp_sizes[m]; j < mp_sizes[m+1]; ++j) {
@@ -580,6 +554,9 @@ void MultiPhaseEquilSolver::dSoldg(const double* const p_dg, VectorXd& dx) const
     const int nsr = m_solution.nsr();
     const int neq = ncr + npr;
 
+    if (m_solution.sjr()[0] >= m_thermo.nGas() && npr < ncr)
+        throw NotImplementedError("Nonunique gas-free element potential derivative");
+
     // Compute the Jacobian matrix
     MatrixXd A(neq, neq);
     formSystemMatrix(A);
@@ -613,6 +590,11 @@ void MultiPhaseEquilSolver::dSoldg(const double* const p_dg, VectorXd& dx) const
 
 void MultiPhaseEquilSolver::dXdg(const double* const p_dg, double* const p_dX) const
 {
+    if (m_solution.sjr()[0] >= m_thermo.nGas()) {
+        // Within a fixed, independent set of pure solids there is no mixing.
+        Map<ArrayXd>(p_dX, m_ns).setZero();
+        return;
+    }
     const int ncr = m_solution.ncr();
     const int nsr = m_solution.nsr();
     const int npr = m_solution.npr();
@@ -654,6 +636,27 @@ void MultiPhaseEquilSolver::dXdg(const double* const p_dg, double* const p_dX) c
 
 void MultiPhaseEquilSolver::dXdc(int i, double* const p_dX)
 {
+    if (m_solution.sjr()[0] >= m_thermo.nGas()) {
+        // For a fixed independent set of pure solids, B^T dN = dc.
+        // Differentiate the global normalization X = N / sum(N).
+        const int n = m_solution.nsr();
+        if (n != m_solution.ncr() || i < 0 || i >= m_nc)
+            throw NotImplementedError("Gas-free derivative at a phase boundary");
+        VectorXd dc = VectorXd::Zero(n);
+        for (int j = 0; j < n; ++j)
+            if (m_solution.cir()[j] == i) dc[j] = 1.;
+        if (dc.isZero())
+            throw NotImplementedError("Derivative for an absent element");
+        const auto& B = m_solution.reducedMatrix(m_B, m_Br);
+        const MatrixXd transpose = B.transpose();
+        const VectorXd dn = transpose.jacobiSvd(ComputeFullU | ComputeFullV).solve(dc);
+        const VectorXd amounts = Map<const VectorXd>(m_solution.y(),n).array().square();
+        const double total = amounts.sum();
+        Map<ArrayXd>(p_dX, m_ns).setZero();
+        for (int j = 0; j < n; ++j)
+            p_dX[m_solution.sjr()[j]] = (dn[j]-amounts[j]*dn.sum()/total)/total;
+        return;
+    }
     const int ncr = m_solution.ncr();
     const int npr = m_solution.npr();
     const int nsr = m_solution.nsr();
@@ -691,6 +694,11 @@ void MultiPhaseEquilSolver::dXdc(int i, double* const p_dX)
 
 void MultiPhaseEquilSolver::dNdg(const double* const p_dg, double* const p_dN) const
 {
+    if (m_solution.sjr()[0] >= m_thermo.nGas()) {
+        // Within a fixed, independent set of pure solids there is no mixing.
+        Map<ArrayXd>(p_dN, m_ns).setZero();
+        return;
+    }
     const int ncr = m_solution.ncr();
     const int npr = m_solution.npr();
     const int nsr = m_solution.nsr();
@@ -782,11 +790,21 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
     }
     
     // Compute the initial conditions lambda(0), Nbar(0), N(0), and g(0)
+    auto failure = [&]() {
+        m_T = 0.; // Force a fresh seed on the next physical state.
+        std::fill(p_sv, p_sv+m_ns, 0.);
+        return std::make_pair(-1, -1);
+    };
     if (!initialConditions(T, P, p_cv)) {
         DEBUG("could not compute the initial conditions!" << endl)
-        for (int i = 0; i < m_ns; ++i)
-            p_sv[i] = 0;
-        return std::make_pair(-1,-1);
+        return failure();
+    }
+    if (m_solution.sjr()[0] >= m_thermo.nGas()) {
+        // There is no gas composition for IN_PHASE wall calculations.
+        if (mfd != GLOBAL) return failure();
+        m_niters = m_nnewts = 0;
+        m_solution.unpackMoleFractions(p_sv, mfd);
+        return std::make_pair(0,0);
     }
 #ifdef SAVE_IC
     // Save the initial mole fractions
@@ -842,12 +860,19 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
     // Integrate the equilibrium solution from s = 0 to s = 1
     m_niters = 0;
     m_nnewts = 0;
+    int restarts = 0;
     while (s < 1.0) {
+        // Bound continuation even when Newton repeatedly accepts tiny steps.
+        if (m_niters >= 10000)
+            return failure();
         // Save current solution in case we need to take a smaller step
         last_solution = m_solution;
         
         // Compute the rates for lambda and Nbar
+        dx.resize(m_solution.ncr()+m_solution.npr());
         rates(dx);
+        if (!dx.allFinite())
+            return failure();
         #ifdef VERBOSE
         cout << "iter = " << m_niters << ", s = " << s << ", ds = " << ds << endl;
         cout << "dx = " << endl;
@@ -876,6 +901,8 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
         // until a solution is obtained
         bool solution_obtained = false;
         while (!solution_obtained) {
+            if (s + ds == s)
+                return failure();
             // Get trial solution
             m_solution.setG(mp_g0, mp_g, s+ds);
             m_solution.update(dx*ds, m_B);
@@ -908,14 +935,36 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
         m_niters++;
 
         // If we have finished then check for a phase redistribution
-        if (s >= 1.0 && phaseRedistribution()) {
-        	s = 0.0;
-        	ds = ms_max_ds;
+        if (s >= 1.0) {
+            const int phase = m_solution.checkCondensedPhase(m_B);
+            if (phase < 0)
+                break;
+            // Do not return an unstable solution or cycle between phase sets.
+            if (++restarts > 2*m_np)
+                return failure();
+            if (m_solution.npr() == m_solution.ncr()) {
+                if (!exchangePhase(phase)) return failure();
+            } else {
+                // Add a zero-amount phase to the feasible endpoint.
+                const int active = m_solution.nsr();
+                m_solution.addPhase(phase);
+                for (int j = 0; j < m_solution.nsr(); ++j)
+                    mp_ming[j] = j < active ? m_solution.y()[j]*m_solution.y()[j] : 0.;
+            }
+            if (!seedActivePhases(true))
+                return failure();
+            s = 0.0;
+            // Reduce the first step if a newly added phase keeps dropping out.
+            ds = ms_max_ds*std::pow(ms_ds_dec, restarts);
+            resk = ms_eps_abs;
         }
     }
     
     // Check one last newton
     resk = newton();
+    if (!std::isfinite(resk) || (m_np > 1 &&
+            (resk > ms_eps_abs || m_solution.checkCondensedPhase(m_B) >= 0)))
+        return failure();
 
 #ifdef SAVE_PATH
     // Compute the Gibbs free energy of the system
@@ -946,125 +995,14 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
 
     // Finally, unwrap the solution for the user and return convergence stats
     m_solution.unpackMoleFractions(p_sv, mfd);
-    
+    if (!Map<VectorXd>(p_sv, m_ns).allFinite())
+        return failure();
 
 #ifdef SAVE_PATH
     of.close();
 #endif
 
     return std::make_pair(m_niters, m_nnewts);
-}
-
-//==============================================================================
-
-// Simple comparison function for sorting which is used in the next function.
-bool sortLargestSpecies(
-	const std::pair<int, double>& s1, const std::pair<int, double>& s2)
-{
-	return (s1.second > s2.second);
-}
-
-//==============================================================================
-
-bool MultiPhaseEquilSolver::phaseRedistribution()
-{
-    const int new_phase = m_solution.checkCondensedPhase(m_B);
-    
-    // Return false if there is nothing to do
-    if (new_phase < 0)
-    	return false;
-
-    // Add the phase with the most negative vapor pressure test value to the end
-    // of the species list in the solution object
-	const int phase = m_solution.addPhase(new_phase);
-
-	// Get the updated sizing information
-	const int ncr = m_solution.ncr();
-	const int npr = m_solution.npr();
-	const int nsr = m_solution.nsr();
-
-	const int* const p_sizes = m_solution.sizes();
-	const int* const p_sjr   = m_solution.sjr();
-	const int* const p_cir   = m_solution.cir();
-
-	const double* p_y = m_solution.y();
-
-	// Use the tableau as temporary storage
-	double* p_N = mp_tableau;
-	double* p_Nbar = p_N + nsr;
-	double* p_lambda = p_Nbar + npr;
-
-	// Compute the current moles vector for the phases already present
-	for (int j = 0; j < p_sizes[npr-1]; ++j)
-		p_N[j] = p_y[j]*p_y[j];
-
-	// Add some moles to the new phase which is scaled based on the amount of
-	// elements in the new phase
-	double Nbar_new = 1.0e-6;
-	int size = p_sizes[npr] - p_sizes[npr-1];
-	for (int j = p_sizes[npr-1]; j < p_sizes[npr]; ++j)
-		p_N[j] = Nbar_new / size;
-
-	// Distribute some moles from ncr largest species into the moles of the new
-	// phase. First gather the ncr largest species...
-	std::vector< std::pair<int, double> > largest(
-		m_solution.ncr(), std::make_pair(-1, 0.0));
-	for (int j = 0; j < p_sizes[npr-1]; ++j) {
-		if (p_N[j] >= largest.back().second) {
-			largest.back() = std::make_pair(j, p_N[j]);
-			std::sort(largest.begin(), largest.end(), sortLargestSpecies);
-		}
-	}
-
-	// Form the system matrix to be solved
-	MatrixXd Blarge(ncr, ncr);
-	int jk;
-	for (int j = 0; j < ncr; ++j) {
-		jk = p_sjr[largest[j].first];
-		for (int i = 0; i < ncr; ++i)
-			Blarge(i,j) = m_B(jk,i);
-	}
-
-	// Compute the RHS which is B'*N
-	//VectorXd rhs = -asVector(p_N, nsr) * m_solution.reducedMatrix(m_B);
-	VectorXd rhs = -Map<VectorXd>(p_N, nsr) * m_solution.reducedMatrix(m_B, m_Br);
-	for (int i = 0; i < ncr; ++i)
-		rhs(i) += mp_c[p_cir[i]];
-
-	// Solve the linear system for the update in the species moles vector
-	//SVD<double> svd(Blarge);
-	//RealVector x(ncr);
-	//svd.solve(x, rhs);
-	VectorXd x = Blarge.jacobiSvd(ComputeThinU | ComputeThinV).solve(rhs);
-
-	// Finally update the species moles vector
-	for (int j = 0; j < ncr; ++j)
-		p_N[largest[j].first] += x(j);
-
-	// Initialize the solution with residual of zero, based on the redistributed
-	// species moles
-	initZeroResidualSolution(p_N, p_Nbar, p_lambda);
-
-	// Update the solution
-	m_solution.setG(mp_g0, mp_g, 0.0);
-	m_solution.setSolution(p_lambda, p_Nbar, m_B);
-
-//        // Adhere to the phase rule (npr <= ncr)
-//        if (m_solution.npr() > m_solution.ncr()) {
-//            int lowest_phase = 1;
-//            int lowest_value = m_solution.lnNbar()[1];
-//
-//            for (int m = 2; m < m_solution.npr()-1; ++m) {
-//                if (m_solution.lnNbar()[m] < lowest_value) {
-//                    lowest_value = m_solution.lnNbar()[m];
-//                    lowest_phase = m;
-//                }
-//            }
-//
-//            m_solution.removePhase(lowest_phase);
-//        }
-
-    return true;
 }
 
 //==============================================================================
@@ -1093,8 +1031,10 @@ void MultiPhaseEquilSolver::rates(VectorXd& dx, bool save)
     Map<MatrixXd> P(dlamy.data()+dlamy.size(), nsr, npr);
 
     // Compute dlamg
-    for (int j = 0, jk = p_sjr[0]; j < nsr; jk = p_sjr[++j])
+    for (int j = 0; j < nsr; ++j) {
+        const int jk = p_sjr[j];
         ydg[j] = y[j] * (mp_g[jk] - mp_g0[jk]);
+    }
     dlamg = svd.solve(ydg);
     
     // Compute dlambda_m for each phase m
@@ -1133,7 +1073,7 @@ void MultiPhaseEquilSolver::rates(VectorXd& dx, bool save)
     }
 
     // Solve for d(lnNbar)/ds
-    dx.tail(npr) = A.selfadjointView<Upper>().ldlt().solve(b);
+    dx.tail(npr) = A.selfadjointView<Lower>().ldlt().solve(b);
 
     // Finally compute the d(lambda)/ds vector
     dx.head(ncr) = dlamg - dlamy*dx.tail(npr);
@@ -1209,7 +1149,7 @@ void MultiPhaseEquilSolver::rates_ci(int k, VectorXd& dx)
     }
 
     // Solve for d(lnNbar)/ds
-    dx.tail(npr) = A.selfadjointView<Upper>().ldlt().solve(b);
+    dx.tail(npr) = A.selfadjointView<Lower>().ldlt().solve(b);
 
     // Finally compute the d(lambda)/ds vector
     dx.head(ncr) = dlamg - dlamy*dx.tail(npr);
@@ -1251,26 +1191,6 @@ double MultiPhaseEquilSolver::newton()
         cout << "newton, iter = " << iter << ", " << "res = " << res << endl;
         m_solution.printSolution();
         #endif
-        // First check if a phase needs to be removed (always include gas phase)
-        int m = 1;
-        while(m < m_solution.npr()) {
-            if (m_solution.lnNbar()[m] < phase_tol)
-                m_solution.removePhase(m);
-            else
-                m++;
-        }
-        
-        // Update residual if we need to
-        if (npr != m_solution.npr()) {
-            npr = m_solution.npr();
-            r.resize(ncr+npr);
-            computeResidual(r);
-            res = r.norm();
-
-            A.resize(ncr+npr,ncr+npr);
-            //dx.resize(ncr+npr);
-        }
-        
         // Compute the system jacobian
         formSystemMatrix(A);
         #ifdef VERBOSE
@@ -1290,6 +1210,27 @@ double MultiPhaseEquilSolver::newton()
         cout << dx << endl;
         #endif
         
+        // Keep resolvable trace solids unless the linearized phase
+        // amount N*(1+dlogN) would be depleted. Below the residual
+        // tolerance only the absent-phase stability check is reliable.
+        bool removed = false;
+        for (int m = 1; m < npr; ++m) {
+            if (m_solution.lnNbar()[m] < std::log(ms_eps_abs) ||
+                (m_solution.lnNbar()[m] < phase_tol && dx[ncr+m] <= -1.)) {
+                m_solution.removePhase(m);
+                removed = true;
+                break;
+            }
+        }
+        if (removed) {
+            npr = m_solution.npr();
+            r.resize(ncr+npr);
+            computeResidual(r);
+            res = r.norm();
+            A.resize(ncr+npr,ncr+npr);
+            continue;
+        }
+
         // Update the solution
         m_solution.update(dx, m_B);
         
@@ -1300,10 +1241,10 @@ double MultiPhaseEquilSolver::newton()
         cout << "new res = " << new_res << endl;
         #endif
         iter++;
-        if (new_res > res)
+        const double previous = res;
+        res = new_res;
+        if (!std::isfinite(res) || res > previous)
             break;
-        else
-            res = new_res;
     }
     
     m_nnewts += iter;
@@ -1368,7 +1309,6 @@ bool MultiPhaseEquilSolver::initialConditions(
         const double T, const double P, const double* const p_c)
 {
     DEBUG("entering initialConditions()" << endl)
-    const double alpha = 1.0e-3;
     
     // Determine which parameters have changed since the last equilibrate call
     bool composition_change = false;
@@ -1391,17 +1331,12 @@ bool MultiPhaseEquilSolver::initialConditions(
 
     // Setup species ordering and remove "determined" species from consideration
     // (depends on temperature and constraint changes regardless of tolerance)
-    bool order_change = checkForDeterminedSpecies();
-
-    const int npr = m_solution.npr();
-    const int ncr = m_solution.ncr();
-    const int nsr = m_solution.nsr();
-    const int* const p_sjr = m_solution.sjr();
-    const int* const p_cir = m_solution.cir();
-    const int* const p_sizes = m_solution.sizes();
+    checkForDeterminedSpecies();
+    if (m_solution.ncr() == 0 || m_solution.nsr() == 0)
+        return false;
 
     // Check to see if we can reuse the previous solution
-    if (!(composition_change || temperature_change || pressure_change || m_np != 1)) {//order_change)) {
+    if (!(composition_change || temperature_change || pressure_change || m_np != 1)) {
         // Can use the previous solution (just need to get g(0) which is the
         // g* from the previous solution, which is the current g because s = 1)
         std::copy(m_solution.g(), m_solution.g()+m_ns, mp_g0);
@@ -1410,47 +1345,170 @@ bool MultiPhaseEquilSolver::initialConditions(
         return true;
     }
 
-    // Use the tableau as temporary storage
-    double* p_N = mp_tableau;
-    double* p_Nbar = p_N + nsr;
-    double* p_lambda = p_Nbar + npr;
-    int j, jk;
+    if (!seedActivePhases())
+        return false;
+    if (m_np > 1 && condensedOnly())
+        return true;
 
-    // A composition change or order change triggers a complete reinitialization
-    if (composition_change || order_change)
-        if (!updateMaxMinSolution()) return false;
-
-    // Otherwise only update the MinG solution
-    if (!updateMinGSolution(mp_g)) return false;
-
-    // Form estimate of species moles from min-g and max-min vectors
-    for (j = 0; j < nsr; ++j)
-        p_N[j] = mp_ming[j]*(1.0-alpha) + mp_maxmin[j]*alpha;
-
-    // Compute the initial solution which makes sure the residual is zero
-    initZeroResidualSolution(p_N, p_Nbar, p_lambda);
-    
-    m_solution.setG(mp_g0, mp_g, 0.0);
-    m_solution.setSolution(p_lambda, p_Nbar, m_B);
-    
+    const int* const p_sizes = m_solution.sizes();
     // Make sure that we initially satisfy the phase rule
     while (m_solution.npr() > m_solution.ncr()) {
         double min_value = 0.0;
         int min_index = 1;
         for (int j = p_sizes[1]; j < p_sizes[2]; ++j)
-            min_value += m_solution.y()[j];
+            min_value += m_solution.y()[j]*m_solution.y()[j];
         for (int m = 2; m < m_solution.npr(); ++m) {
             double value = 0.0;
             for (int j = p_sizes[m]; j < p_sizes[m+1]; ++j)
-                value += m_solution.y()[j];
+                value += m_solution.y()[j]*m_solution.y()[j];
             if (value < min_value) {
                 min_value = value;
                 min_index = m;
             }
         }
         m_solution.removePhase(min_index);
+        if (!seedActivePhases())
+            return false;
     }
 
+    return true;
+}
+
+// The linear minimum-G solution is a candidate when it uses only pure
+// condensed phases. Accept it only with a dual certificate for every phase,
+// including the gas mixture (which can lower its G by mixing).
+bool MultiPhaseEquilSolver::condensedOnly()
+{
+    const int nc = m_solution.ncr();
+    const int ns = m_solution.nsr();
+    const int ng = m_solution.sizes()[1];
+    if (!m_pure_condensed || ng == 0 || ns == ng)
+        return false;
+    const auto& B = m_solution.reducedMatrix(m_B, m_Br);
+    const int* species = m_solution.sjr();
+    VectorXd g(ns), b(nc);
+    std::vector<int> active;
+    for (int j = 0; j < ns; ++j) {
+        g[j] = mp_g[species[j]];
+        if (mp_ming[j] > ms_eps_abs) {
+            if (j < ng) return false;
+            active.push_back(j);
+        }
+    }
+    const int n = active.size();
+    // With more than one free potential, defer to the continuation solver.
+    if (!n || n > nc || n < nc-1) return false;
+    for (int i = 0; i < nc; ++i) b[i] = mp_c[m_solution.cir()[i]];
+    MatrixXd S(n,nc);
+    VectorXd amounts(n), gs(n);
+    for (int i = 0; i < n; ++i) {
+        S.row(i) = B.row(active[i]);
+        amounts[i] = mp_ming[active[i]];
+        gs[i] = g[active[i]];
+    }
+    if ((S.transpose()*amounts-b).norm() > ms_eps_abs) return false;
+    JacobiSVD<MatrixXd> svd(S, ComputeFullU | ComputeFullV);
+    if (svd.rank() != n) return false;
+    VectorXd lambda = svd.solve(gs);
+    if (n < nc) {
+        // Each pure-phase inequality and each individual gas mole fraction
+        // bounds the free potential. Minimize the convex gas sum on that line.
+        const VectorXd direction = svd.matrixV().col(n);
+        const VectorXd slope = B*direction;
+        const VectorXd q = B*lambda-g;
+        double lo = -std::numeric_limits<double>::infinity(), hi = -lo;
+        for (int j = 0; j < ns; ++j) {
+            if (slope[j] > ms_eps_abs) hi = std::min(hi,-q[j]/slope[j]);
+            if (slope[j] < -ms_eps_abs) lo = std::max(lo,-q[j]/slope[j]);
+        }
+        if (lo > hi || !std::isfinite(lo) || !std::isfinite(hi)) return false;
+        for (int iter = 0; iter < 64; ++iter) {
+            const double mid = .5*(lo+hi);
+            double derivative = 0.;
+            for (int j = 0; j < ng; ++j)
+                derivative += slope[j]*std::exp(q[j]+mid*slope[j]);
+            if (derivative > 0.) hi = mid;
+            else lo = mid;
+        }
+        lambda += .5*(lo+hi)*direction;
+    }
+    const VectorXd q = B*lambda-g;
+    if (!q.allFinite() || q.tail(ns-ng).maxCoeff() > ms_eps_abs ||
+        q.head(ng).array().exp().sum() > 1.+ms_eps_abs ||
+        (S*lambda-gs).norm() > ms_eps_abs)
+        return false;
+
+    for (int m = m_solution.npr()-1; m > 0; --m)
+        if (mp_ming[m_solution.sizes()[m]] <= ms_eps_abs) m_solution.removePhase(m);
+    m_solution.removePhase(0);
+    m_solution.setG(mp_g,mp_g,1.);
+    m_solution.setSolution(lambda.data(),amounts.data(),m_B);
+    return true;
+}
+
+// Add one mole of the entering pure solid and solve for fractional changes
+// in the current phase amounts at fixed within-phase compositions. Advance
+// only to the first depleted phase, preserving all element balances.
+bool MultiPhaseEquilSolver::exchangePhase(int phase)
+{
+    if (!m_pure_condensed) return false;
+    const int n = m_solution.ncr();
+    const int* sizes = m_solution.sizes();
+    const int* species = m_solution.sjr();
+    const int incoming = species[sizes[phase]];
+    const auto& B = m_solution.reducedMatrix(m_B, m_Br);
+    MatrixXd D = MatrixXd::Zero(n,n);
+    VectorXd rhs(n), amounts = VectorXd::Zero(m_ns);
+    for (int i = 0; i < n; ++i) {
+        rhs[i] = -m_B(incoming,m_solution.cir()[i]);
+        for (int j = sizes[i]; j < sizes[i+1]; ++j) {
+            amounts[species[j]] = m_solution.y()[j]*m_solution.y()[j];
+            D.col(i) += B.row(j).transpose()*amounts[species[j]];
+        }
+    }
+    JacobiSVD<MatrixXd> svd(D, ComputeFullU | ComputeFullV);
+    if (svd.rank() != n) return false;
+    const VectorXd change = svd.solve(rhs);
+    if (!change.allFinite() || (D*change-rhs).norm() > ms_eps_abs)
+        return false;
+    Eigen::Index leaving;
+    const double minimum = change.minCoeff(&leaving);
+    if (minimum >= 0. || leaving == 0) return false;
+    amounts[incoming] = -1./minimum;
+    for (int i = 0; i < n; ++i)
+        for (int j = sizes[i]; j < sizes[i+1]; ++j)
+            amounts[species[j]] *= 1.-change[i]/minimum;
+
+    m_solution.addPhase(phase);
+    m_solution.removePhase(leaving);
+    for (int j = 0; j < m_solution.nsr(); ++j)
+        mp_ming[j] = amounts[species[j]];
+    return true;
+}
+
+bool MultiPhaseEquilSolver::seedActivePhases(bool restarting)
+{
+    const int nsr = m_solution.nsr();
+    const int npr = m_solution.npr();
+    const double alpha = 1.0e-3;
+    // The max-min solution must use the current reduced ordering.
+    // On restart mp_ming already holds a feasible endpoint.
+    if (!updateMaxMinSolution() || (!restarting && !updateMinGSolution(mp_g)))
+        return false;
+
+    double* p_N = mp_tableau;
+    double* p_Nbar = p_N + nsr;
+    double* p_lambda = p_Nbar + npr;
+    for (int j = 0; j < nsr; ++j) {
+        p_N[j] = mp_ming[j]*(1.0-alpha) + mp_maxmin[j]*alpha;
+        if (!std::isfinite(p_N[j]) || p_N[j] <= 0.)
+            return false;
+    }
+
+    std::copy(mp_g, mp_g+m_ns, mp_g0);
+    initZeroResidualSolution(p_N, p_Nbar, p_lambda);
+    m_solution.setG(mp_g0, mp_g, 0.0);
+    m_solution.setSolution(p_lambda, p_Nbar, m_B);
     return true;
 }
 

@@ -42,6 +42,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <vector>
 
 
 #include <iostream>
@@ -373,9 +374,8 @@ int simplex(Real *const tableau, const int m, const int n, const int m1,
     if (m2 + m3 != 0) {
         // Initialize the list of m2 constraints whose slack variables have
         // never been exchanged out of the initial basis
-        int l3[m2], kh;
-        for (i = 0; i < m2; ++i)
-            l3[i] = 1;
+        std::vector<int> l3(m2, 1);
+        int kh;
         
         // Compute the auxiliary objective function
         Real* a = &tableau[(m+1)*(n+1)];  // a points to row (m+1)

@@ -152,8 +152,8 @@ public:
      *
      * @return A pair representing the number of iterations and Newton
      * iterations used to compute the solution.  If the solution procedure fails
-     * because the feasible region is empty or unbounded, then the iterations
-     * are negative.
+     * to initialize, progress or find stable phases, both counts are -1
+     * and the output composition is zero.
      */
     std::pair<int,int> equilibrate(
         double T, double P, const double *const p_ev, double *const p_sv,
@@ -200,10 +200,10 @@ public:
      */
     void elementPotentials(double* const p_lambda) const
     {
+        for (int i = 0; i < m_nc; ++i)
+            p_lambda[i] = 0.0;
         for (int i = 0; i < m_solution.ncr(); ++i)
             p_lambda[m_solution.cir()[i]] = m_solution.lambda()[i];
-        for (int i = m_solution.ncr(); i < m_nc; ++i)
-            p_lambda[m_solution.cir()[i]] = 0.0;
     }
     
     /**
@@ -366,9 +366,8 @@ private:
         /**
          * Initializes the ordering based on defined species "groups" and zero
          * constraints.
-         * @retval true if internal ordering information changed after this call
          */
-        bool setupOrdering(int* species_group, bool* zero_constraint);
+        void setupOrdering(int* species_group, bool* zero_constraint);
         
         /**
          * Updates the solution by adding dx to lambda and dlnNbar and
@@ -533,15 +532,15 @@ private:
      */
     void computeResidual(Eigen::VectorXd& r) const;
 
-    /**
-     * Adjusts the phase ordering according to the vapor pressure test and phase
-     * rule based on the current (converged) solution parameters.  If a phase
-     * is added, then the solution is reinitialized based after adding some
-     * small amount of moles of the new phase.
-     *
-     * @return true if a phase was added, false otherwise
-     */
-    bool phaseRedistribution();
+    /// Recompute a feasible starting point for the current phase set.
+    bool seedActivePhases(bool restarting = false);
+
+    /// Certify a pure condensed solution before proceeding with gas continuation.
+    bool condensedOnly();
+
+    /// Exchange an exhausted phase for an unstable absent solid at the phase limit.
+    bool exchangePhase(int phase);
+
      
 private:
 

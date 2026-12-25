@@ -57,7 +57,13 @@ public:
         // Initial solution
         double T = 300.0;
         double P = ONEATM;
-        setState(&P, &T, 1);
+        try {
+            setState(&P, &T, 1);
+        } catch (...) {
+            delete [] mp_h;
+            delete [] mp_work;
+            throw;
+        }
     }
 
     virtual ~EquilStateModel()
@@ -147,7 +153,7 @@ public:
                     m_P = rho*RU*m_T/mw;
 
                     // Update the composition
-                    m_thermo.equilibriumComposition(m_T, m_P, mp_X);
+                    equilibrate(m_T, m_P);
 
                     // Recompute f (and mw, h)
                     m_thermo.speciesHOverRT(m_T, mp_h);
@@ -169,9 +175,7 @@ public:
                 assert(p_mass[0]   > 0.0);
                 assert(p_energy[0] > 0.0);
 
-                m_T = p_energy[0];
-                m_P = p_mass[0];
-                m_thermo.equilibriumComposition(m_T, m_P, mp_X);
+                equilibrate(p_energy[0], p_mass[0]);
                 break;
 
             // Given elemental mole fractions and temperature and pressure
@@ -179,9 +183,12 @@ public:
                 assert(p_energy[0] > 0.0);
                 assert(p_energy[1] > 0.0);
 
+                if (m_thermo.equilibriumComposition(
+                        p_energy[1], p_energy[0], p_mass, mp_work).first < 0)
+                    throw Error("Equilibrium failure") << "Could not set the equilibrium state.";
+                std::copy(mp_work, mp_work+m_thermo.nSpecies(), mp_X);
                 m_T = p_energy[1];
                 m_P = p_energy[0];
-                m_thermo.equilibriumComposition(m_T, m_P, p_mass, mp_X);
                 break;
 
             // Unknown variable set
