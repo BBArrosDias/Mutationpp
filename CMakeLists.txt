@@ -262,6 +262,35 @@ if (ENABLE_TESTING OR ENABLE_COVERAGE)
         add_test(NAME fortran_wall_iterations COMMAND test_wall_iterations
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
         set_tests_properties(fortran_wall_iterations PROPERTIES LABELS "fortran;gsi")
+        add_executable(test_error_mode tests/fortran/test_error_mode.f90)
+        target_link_libraries(test_error_mode PRIVATE mutation++_fortran)
+        target_include_directories(test_error_mode PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        # Two of its mixtures are test data.
+        add_test(NAME fortran_error_mode COMMAND test_error_mode
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
+        set_tests_properties(fortran_error_mode PROPERTIES LABELS "air11;fortran;gsi")
+        # By default an error ends the program with its message.
+        add_executable(test_error_stop tests/fortran/test_error_stop.f90)
+        target_link_libraries(test_error_stop PRIVATE mutation++_fortran)
+        target_include_directories(test_error_stop PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        foreach(stop
+                "before_initialize|mpp_nspecies was called before mpp_initialize"
+                "no_wall|The mixture has no gsi_mechanism"
+                "species_index|species index = 99"
+                "bad_state|Invalid partial density")
+            string(REPLACE "|" ";" stop "${stop}")
+            list(GET stop 0 stop_case)
+            list(GET stop 1 stop_message)
+            add_test(NAME fortran_error_stop_${stop_case}
+                COMMAND test_error_stop ${stop_case}
+                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
+            set_tests_properties(fortran_error_stop_${stop_case} PROPERTIES
+                LABELS "air11;fortran"
+                PASS_REGULAR_EXPRESSION "${stop_message}"
+                FAIL_REGULAR_EXPRESSION "NOT STOPPED")
+        endforeach()
     endif()
     add_subdirectory(examples)
 endif()

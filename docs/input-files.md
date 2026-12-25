@@ -1639,6 +1639,21 @@ limit is reached before convergence, `solveSurfaceBalance` returns `false` and k
 last iterate, so the next call continues from there. A wall energy balance that starts far
 from its solution needs about 6 to 16 iterations.
 
+`setIterationsSurfaceBalance` throws an `InvalidInputError` for a limit below 1. Every wall
+method throws a `LogicError` if the mixture has no `gsi_mechanism`, because such a mixture
+has no surface.
+
+A Fortran routine without a status prints the message of an error and ends the program.
+That is the default. A code that wants to handle errors itself calls
+`mpp_set_error_mode(MPP_ERRORS_RETURN)` once, before or after `mpp_initialize`. A routine
+that fails then returns: a function gives not-a-number, 0 or `.false.`, and output arrays
+stay as they were. `mpp_error_count()` gives the number of failed calls since the last
+`mpp_clear_error()`, and `mpp_error_message(text)` gives the routine and the message of
+the first of them. Use a string of a few hundred characters for it. After a failure set a
+valid state before asking for properties again. The record is shared by the whole program,
+like the mixture of the Fortran interface, so it is not meant for several threads. A
+routine called before `mpp_initialize` is an error like any other.
+
 Note that this example is not supposed to compile or run, but is there to indicate
 the most important features of the library.
 

@@ -29,7 +29,37 @@ module mutationpp
 
     integer, parameter :: MPP_STATE_OK = 0, MPP_STATE_CLIPPED = 1, MPP_STATE_ERROR = -1
 
+    ! What an error does in a routine without a status: it ends the program
+    ! with its message (the default), or the routine returns.
+    integer, parameter :: MPP_ERRORS_STOP = 0, MPP_ERRORS_RETURN = 1
+
     interface
+        ! With MPP_ERRORS_RETURN a routine that fails returns. A function then
+        ! gives not-a-number, 0 or .false., output arrays stay as they were,
+        ! and the failure is counted. The mode can be set before mpp_initialize.
+        subroutine mpp_set_error_mode(mode)
+            integer, intent(in) :: mode
+        end subroutine
+
+        integer function mpp_error_mode()
+        end function
+
+        ! Failed calls since the last mpp_clear_error. The functions that
+        ! return a status do not count. After a failure set a valid state
+        ! before asking for properties again.
+        integer function mpp_error_count()
+        end function
+
+        ! Routine and message of the first failure since the last
+        ! mpp_clear_error, blank if there was none. Give it a long string,
+        ! because a message can hold a file path.
+        subroutine mpp_error_message(message)
+            character(len=*), intent(out) :: message
+        end subroutine
+
+        subroutine mpp_clear_error()
+        end subroutine
+
         ! A failed initialization leaves the previous mixture in place.
         integer function mpp_initialize_status(mixture, state_model)
             character(len=*), intent(in) :: mixture, state_model

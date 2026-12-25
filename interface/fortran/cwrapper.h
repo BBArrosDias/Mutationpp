@@ -59,6 +59,11 @@ extern "C" {
  * used as input or output to the functions.  These do not need to be included
  * when calling the function in a Fortran code.
  *
+ * - An error in a routine ends the program with its message, unless the
+ * routine returns a status.  A code that wants to handle errors itself calls
+ * set_error_mode with 1.  A routine that fails then returns, and error_count
+ * and error_message tell what happened.
+ *
  * See \ref wrapper_test.f90 for an example of a code which uses this wrapper.
  *
  * @{
@@ -82,6 +87,43 @@ int NAME_MANGLE(initialize_status)(
  * called once after all other functions have been called.
  */
 void NAME_MANGLE(destroy)();
+
+/**
+ * Chooses what an error does in the routines without a status.  With 0, the
+ * default, the message is printed and the program ends.  With 1 the routine
+ * returns: a function gives not-a-number, 0 or false, output arrays are left
+ * as they were, and the error is counted.  The mode can be set before
+ * initialize and stays through initialize and destroy.  Any other value is an
+ * error itself and keeps the mode.
+ *
+ * The record of errors is shared by the whole program, like the mixture.
+ */
+void NAME_MANGLE(set_error_mode)(const int* const mode);
+
+/**
+ * Returns the current mode, 0 or 1.
+ */
+int NAME_MANGLE(error_mode)();
+
+/**
+ * Returns the number of calls that failed in mode 1 since the last
+ * clear_error.  The routines that return a status do not count here.  After a
+ * failure set a valid state before asking for properties again.
+ */
+int NAME_MANGLE(error_count)();
+
+/**
+ * Returns the routine and the message of the first failure since the last
+ * clear_error on one line, cut or padded with blanks to the given length.
+ * Blank if there was none.  A message can hold a file path, so a few hundred
+ * characters are a sensible length.
+ */
+void NAME_MANGLE(error_message)(F_STRING message, F_STRLEN message_length);
+
+/**
+ * Sets error_count back to 0 and empties the message.
+ */
+void NAME_MANGLE(clear_error)();
 
 /**
  * Returns the number of elements in the mixture.
@@ -127,16 +169,17 @@ int NAME_MANGLE(species_index)(
  * Returns the name of the species with the given index.
  *
  * @param index   - index of the species (should be between 1 and nspecies
- *                  inclusive)
+ *                  inclusive, any other index is an error)
  * @param species - the name of the species on return
  */
 void NAME_MANGLE(species_name)(
     int* index, F_STRING species, F_STRLEN species_length);
 
 /**
- * Returns true if the gas has electrons.
+ * Returns 1 if the gas has electrons and 0 if not.  The integer is what a
+ * Fortran logical function reads.
  */
-bool NAME_MANGLE(has_electrons)();
+int NAME_MANGLE(has_electrons)();
 
 /**
  * Returns the mixture molecular weight in kg/mol.
@@ -562,9 +605,10 @@ void NAME_MANGLE(solve_surface_balance)();
  * gas-surface interaction module of mutation++ and returns whether the
  * solution converged.
  *
- * @return True if converged, false otherwise.
+ * @return 1 if converged, 0 otherwise.  The integer is what a Fortran logical
+ * function reads.
  */
-bool NAME_MANGLE(solve_surface_balance_func)();
+int NAME_MANGLE(solve_surface_balance_func)();
 
 /**
  * Returns the current surface state with respect to partial densities and
