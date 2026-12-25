@@ -20,6 +20,7 @@
  */
 
 #include <iostream>
+#include <limits>
 
 #include "mutation++.h"
 #include "Configuration.h"
@@ -125,3 +126,23 @@ TEST_CASE("Newton solver returns the correct root",
 
 //==============================================================================
 
+
+TEST_CASE("Newton stops on a nonfinite norm", "[numerics][NewtonSolver]")
+{
+    struct Probe : Mutation::Numerics::NewtonSolver<double, Probe> {
+        double value;
+        void updateFunction(double&) {}
+        void updateJacobian(double&) {}
+        double systemSolution() { return 1.; }
+        double norm() const { return value; }
+    };
+
+    for (double value : {std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::infinity()}) {
+        Probe solver;
+        solver.value = value;
+        double x = 1.;
+        REQUIRE_FALSE(solver.solve(x));
+        CHECK(x == 0.);
+    }
+}

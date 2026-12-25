@@ -30,6 +30,7 @@
 #define _NUMERICS_NEWTON_SOLVER_
 
 #include <cassert>
+#include <cmath>
 #include <typeinfo>
 #include <iostream>
 
@@ -94,6 +95,17 @@ public:
         m_conv_hist = hist;
     }
 
+    /**
+     * Updates the solution with the Newton step, x -= dx. A solver may hide
+     * this function to keep x admissible. Returning false ends the iterations
+     * without convergence.
+     */
+    template <typename Step>
+    bool applyStep(T& x, const Step& dx) {
+        x -= dx;
+        return true;
+    }
+
 private:
 
     unsigned int m_max_iter;
@@ -149,11 +161,15 @@ bool NewtonSolver<T, Solver>::solve(T& x)
         }
 
         // x -= inv(J)*f
-        x -= static_cast<Solver&>(*this).systemSolution();
+        if (!static_cast<Solver&>(*this).applyStep(
+                x, static_cast<Solver&>(*this).systemSolution()))
+            return false;
 
         // Recompute f and norm(f)
         static_cast<Solver&>(*this).updateFunction(x);
         resnorm = static_cast<Solver&>(*this).norm() / f0_norm;
+        if (!std::isfinite(resnorm))
+            return false;
 
         if (m_conv_hist)
             cout << ", relative residual = " << resnorm << endl;
