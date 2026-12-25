@@ -241,6 +241,28 @@ if (ENABLE_TESTING OR ENABLE_COVERAGE)
     find_package(Catch2)
     enable_testing()
     add_subdirectory(tests/c++)
+    if (BUILD_FORTRAN_WRAPPER)
+        add_executable(test_state_status tests/fortran/test_state_status.f90)
+        target_link_libraries(test_state_status PRIVATE mutation++_fortran)
+        target_include_directories(test_state_status PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        add_test(NAME fortran_state_status COMMAND test_state_status)
+        set_tests_properties(fortran_state_status PROPERTIES LABELS "air11;fortran")
+        add_executable(test_sm_batch tests/fortran/test_sm_batch.f90)
+        target_link_libraries(test_sm_batch PRIVATE mutation++_fortran)
+        target_include_directories(test_sm_batch PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        add_test(NAME fortran_sm_batch COMMAND test_sm_batch)
+        set_tests_properties(fortran_sm_batch PROPERTIES LABELS "air11;fortran;transport")
+        add_executable(test_wall_iterations tests/fortran/test_wall_iterations.f90)
+        target_link_libraries(test_wall_iterations PRIVATE mutation++_fortran)
+        target_include_directories(test_wall_iterations PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        # The mixture and its wall are test data.
+        add_test(NAME fortran_wall_iterations COMMAND test_wall_iterations
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
+        set_tests_properties(fortran_wall_iterations PROPERTIES LABELS "fortran;gsi")
+    endif()
     add_subdirectory(examples)
 endif()
 

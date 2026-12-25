@@ -27,7 +27,30 @@
 !!
 module mutationpp
 
+    integer, parameter :: MPP_STATE_OK = 0, MPP_STATE_CLIPPED = 1, MPP_STATE_ERROR = -1
+
     interface
+        ! A failed initialization leaves the previous mixture in place.
+        integer function mpp_initialize_status(mixture, state_model)
+            character(len=*), intent(in) :: mixture, state_model
+        end function
+
+        ! One fixed state. Each column sums to zero. Returns 0 or -1 on error.
+        integer function mpp_stefan_maxwell_batch(ns, columns, drives, velocities, fields)
+            integer, intent(in) :: ns, columns
+            real(kind=8), intent(in) :: drives(ns, columns)
+            real(kind=8), intent(inout) :: velocities(ns, columns), fields(columns)
+        end function
+
+        ! Use a one-element array for a scalar (e.g. [rhoE]).
+        ! CLIPPED publishes the 50 K state without changing the input energy.
+        ! It occurs with ChemNonEq1T only. After ERROR the previous state is
+        ! kept with ChemNonEq1T and ChemNonEqTTv.
+        integer function mpp_set_state_status(v1, v2, vars)
+            real(kind=8), intent(in) :: v1(*), v2(*)
+            integer, intent(in) :: vars
+        end function
+
         integer function mpp_nelements()
         end function
     
@@ -131,6 +154,19 @@ module mutationpp
         end function
 
         logical function mpp_solve_surface_balance_func()
+        end function
+
+        ! Largest number of Newton iterations in one wall solve, at least 1.
+        ! Each mpp_initialize restores the default of 5.
+        subroutine mpp_set_iterations_surface_balance(iterations)
+            integer, intent(in) :: iterations
+        end subroutine
+
+        ! The same, but returns 0 if the limit was set and -1 if it was refused.
+        ! It is refused if it is below 1 or if there is no mixture with a
+        ! gsi_mechanism. The former limit then stays.
+        integer function mpp_set_iterations_surface_balance_status(iterations)
+            integer, intent(in) :: iterations
         end function
     end interface
 

@@ -72,6 +72,11 @@ void NAME_MANGLE(initialize)(
     F_STRING mixture, F_STRING state_model, F_STRLEN mixture_length,
     F_STRLEN state_length);
 
+/** Returns 0 on success or -1 on failure, preserving any previous mixture. */
+int NAME_MANGLE(initialize_status)(
+    F_STRING mixture, F_STRING state_model, F_STRLEN mixture_length,
+    F_STRLEN state_length);
+
 /**
  * Deallocates all data associated with the mutation++ library.  Should be
  * called once after all other functions have been called.
@@ -244,8 +249,19 @@ void NAME_MANGLE(pyro_equilibrium_composition)(double* T, double* P, double* el,
 
 /**
  * Sets the current state of the mixture with the appropriate variable set.
+ * With ChemNonEqTTv, energies without matching temperatures give a meaningless
+ * state without an error. Use set_state_status to detect them.
  */
 void NAME_MANGLE(set_state)(double* v1, double* v2, int* vars);
+
+/** Like set_state, returning 0 for normal completion, 1 for a published
+ * ChemNonEq1T floor clip, or -1 for an exception or missing mixture/input.
+ * With ChemNonEq1T and ChemNonEqTTv, -1 includes invalid input and energies
+ * without matching temperatures, and the previous state is kept. ChemNonEqTTv
+ * never clips. The equilibrium models are not verified.
+ * The caller must supply correctly sized buffers for the selected model.
+ */
+int NAME_MANGLE(set_state_status)(const double* v1, const double* v2, const int* vars);
 
 /**
  * Returns the species specific heats at constant pressure in J/kg-K per species
@@ -422,7 +438,7 @@ void NAME_MANGLE(average_diffusion_coeffs)(double *const p_Di);
 
 /**
  * Computes the species diffusion velocities and ambipolar electric field
- * using the Ramshaw approximation of the generalized Stefan-Maxwell
+ * using the constrained Stefan-Maxwell
  * equations and the supplied modified driving forces
  *
  * \f[ d^{'}_i = \frac{\nabla p_i}{n k_B T_h} - \frac{y_i p}{n k_B T_h}
@@ -435,6 +451,12 @@ void NAME_MANGLE(average_diffusion_coeffs)(double *const p_Di);
  */
 void NAME_MANGLE(stefan_maxwell)
     (const double* const p_dp, double* const p_V, double* const p_E);
+
+/** Column-major drives and velocities (ns by columns), one field per column.
+ * Returns 0 on success or -1 on failure without publishing partial results.
+ */
+int NAME_MANGLE(stefan_maxwell_batch)(const int* ns, const int* columns,
+    const double* drives, double* velocities, double* fields);
 
 void NAME_MANGLE(diffusion_matrix)(double* const p_Dij);
 
@@ -514,6 +536,20 @@ void NAME_MANGLE(set_diffusion_model)( double* xi_edge, double* dx );
  * the surface energy balance.
  */
 void NAME_MANGLE(set_cond_heat_flux)(double* T_edge, double* dx);
+
+/**
+ * Sets the largest number of Newton iterations in one solution of the surface
+ * balances, at least 1. The default is 5. The limit belongs to the current
+ * mixture, so each initialization restores the default. The mixture needs a
+ * gsi_mechanism.
+ */
+void NAME_MANGLE(set_iterations_surface_balance)(const int* const iterations);
+
+/** Like set_iterations_surface_balance, returning 0 if the limit was set. It
+ * returns -1 instead of ending the program for a limit below 1, without a
+ * mixture and for a mixture without a gsi_mechanism. The limit then stays.
+ */
+int NAME_MANGLE(set_iterations_surface_balance_status)(const int* const iterations);
 
 /**
  * Requests the solution of the surface balances at a surface using the

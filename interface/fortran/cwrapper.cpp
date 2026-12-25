@@ -29,6 +29,7 @@
 #include "mutation++.h"
 
 #include <iostream>
+#include <memory>
 
 #include <Eigen/Dense>
 
@@ -75,10 +76,28 @@ void NAME_MANGLE(initialize)(
 
     Mutation::MixtureOptions opts(char_to_string(mixture, mixture_length));
     opts.setStateModel(char_to_string(state_model, state_length));
-    p_mix = new Mutation::Mixture(opts);
-    p_work_species = new double [p_mix->nSpecies()];
-    p_work_element = new double [p_mix->nElements()];
-    //work_species = RealVector(p_mix->nSpecies());
+    // Publish the replacement only after construction and allocation succeed.
+    auto mix = std::make_unique<Mutation::Mixture>(opts);
+    std::unique_ptr<double[]> species(new double[mix->nSpecies()]);
+    std::unique_ptr<double[]> elements(new double[mix->nElements()]);
+    NAME_MANGLE(destroy)();
+    p_mix = mix.release();
+    p_work_species = species.release();
+    p_work_element = elements.release();
+}
+
+int NAME_MANGLE(initialize_status)(
+    F_STRING mixture, F_STRING state_model, F_STRLEN mixture_length,
+    F_STRLEN state_length)
+{
+    if (!mixture || !state_model || mixture_length <= 0 || state_length <= 0)
+        return -1;
+    try {
+        NAME_MANGLE(initialize)(mixture, state_model, mixture_length, state_length);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
 }
 
 //==============================================================================
@@ -242,6 +261,21 @@ void NAME_MANGLE(pyro_equilibrium_composition)(double* T, double* P, double* el,
 void NAME_MANGLE(set_state)(double* v1, double* v2, int* vars)
 {
     p_mix->setState(v1, v2, *vars);
+}
+
+//==============================================================================
+int NAME_MANGLE(set_state_status)(const double* v1, const double* v2, const int* vars)
+{
+    if (!p_mix || !v1 || !v2 || !vars)
+        return -1;
+    try {
+        const auto result = p_mix->setStateWithStatus(v1, v2, *vars);
+        return result == Mutation::Thermodynamics::Thermodynamics::StateUpdate::Clipped
+            ? 1 : 0;
+    } catch (...) {
+        // Never unwind through the Fortran caller.
+        return -1;
+    }
 }
 
 //==============================================================================
@@ -433,6 +467,19 @@ void NAME_MANGLE(stefan_maxwell)
     p_mix->stefanMaxwell(p_dp, p_V, *p_E);
 }
 
+int NAME_MANGLE(stefan_maxwell_batch)(const int* ns, const int* columns,
+    const double* drives, double* velocities, double* fields)
+{
+    try {
+        if (!p_mix || !ns || !columns || *ns != p_mix->nGas())
+            return -1;
+        p_mix->stefanMaxwellBatch(*columns, drives, velocities, fields);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 //==============================================================================
 void NAME_MANGLE(diffusion_matrix)(double* const p_Dij)
 {
@@ -539,6 +586,31 @@ void NAME_MANGLE(set_diffusion_model)(double* xi_edge, double* dx)
 void NAME_MANGLE(set_cond_heat_flux)(double* T_edge, double* dx)
 {
      p_mix->setGasFourierHeatFluxModel(T_edge, *dx);
+}
+
+//==============================================================================
+void NAME_MANGLE(set_iterations_surface_balance)(const int* const iterations)
+{
+    // The solver stores the limit unsigned, so a negative one would be huge.
+    if (*iterations < 1)
+        throw Mutation::InvalidInputError("iterations", *iterations)
+            << "The surface balance needs a limit of at least 1 iteration.";
+
+    p_mix->setIterationsSurfaceBalance(*iterations);
+}
+
+//==============================================================================
+int NAME_MANGLE(set_iterations_surface_balance_status)(const int* const iterations)
+{
+    if (!p_mix || !iterations || *iterations < 1)
+        return -1;
+    try {
+        p_mix->setIterationsSurfaceBalance(*iterations);
+        return 0;
+    } catch (...) {
+        // Never unwind through the Fortran caller.
+        return -1;
+    }
 }
 
 //==============================================================================
