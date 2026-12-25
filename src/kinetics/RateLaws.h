@@ -56,7 +56,16 @@ class Arrhenius : public RateLaw
 {
 public:
 
+    /**
+     * Sets the units of A and E from an arrhenius_units element. They hold
+     * for every rate law which is created afterwards.
+     */
     static void setUnits(const Mutation::Utilities::IO::XmlElement& node);
+    
+    /**
+     * Returns to the standard units: mol, m, s, K for A and J, mol, K for E.
+     */
+    static void resetUnits();
     
     Arrhenius(const Mutation::Utilities::IO::XmlElement& node, const int order);
     

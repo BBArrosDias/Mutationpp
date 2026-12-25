@@ -75,6 +75,15 @@ Kinetics::Kinetics(
     // Get the mechanism name
     root.getAttribute("name", m_name, m_name);
 
+    // The units of a mechanism hold for its own reactions only. Arrhenius
+    // keeps them in static members, so they are reset before the first
+    // reaction and when this constructor ends, also if a reaction cannot be
+    // read.
+    struct StandardUnits {
+        StandardUnits() { Arrhenius::resetUnits(); }
+        ~StandardUnits() { Arrhenius::resetUnits(); }
+    } standard_units;
+
     // Now loop over all of the reaction nodes and add each reaction to the
     // corresponding data structure pieces
     IO::XmlElement::const_iterator iter = root.begin();

@@ -44,8 +44,21 @@ void Arrhenius::setUnits(const XmlElement& node)
     std::string a, e;
     node.getAttribute("A", a);
     node.getAttribute("E", e);
-    sm_aunits = Units::split(a);
-    sm_eunits = Units::split(e);
+
+    // A list which is not given keeps the standard units.  A list which is
+    // given is used entry by entry, so it must not be shorter than that.
+    const std::vector<Units> aunits = Units::split(a);
+    const std::vector<Units> eunits = Units::split(e);
+    node.parseCheck(aunits.empty() || aunits.size() >= 4,
+        "Attribute A of arrhenius_units needs four units: "
+        "quantity, length, time, temperature (for example \"mol,m,s,K\")!");
+    node.parseCheck(eunits.empty() || eunits.size() >= 3,
+        "Attribute E of arrhenius_units needs three units: "
+        "energy, quantity, temperature (for example \"J,mol,K\")!");
+
+    // Nothing changes if the element is rejected
+    sm_aunits = aunits;
+    sm_eunits = eunits;
 }
 
 std::vector<Units> _default_aunits() {
@@ -67,6 +80,13 @@ std::vector<Units> _default_eunits() {
 
 std::vector<Units> Arrhenius::sm_aunits = std::vector<Units>();
 std::vector<Units> Arrhenius::sm_eunits = std::vector<Units>();
+
+void Arrhenius::resetUnits()
+{
+    // The next rate law fills in the standard units
+    sm_aunits.clear();
+    sm_eunits.clear();
+}
 
 Arrhenius::Arrhenius(const XmlElement& node, const int order)
 {

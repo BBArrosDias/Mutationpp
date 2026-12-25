@@ -84,3 +84,191 @@ TEST_CASE("Arrhenius rate laws work correctly", "[kinetics]")
     CHECK_NOTHROW( Arrhenius(XmlElement("<arrhenius A=\"1\" T=\"1\"/>"), 1) );
     CHECK_NOTHROW( Arrhenius(XmlElement("<arrhenius A=\"1\" Ea=\"1\"/>"), 1) );
 }
+
+/**
+ * Loads a mechanism given as text and returns its forward rate coefficients
+ * at 6000 K.
+ */
+static std::vector<double> rateCoefficients(const std::string& mechanism)
+{
+    // The temporary file is written to the current folder
+    struct Directory {
+        std::string previous = GlobalOptions::workingDirectory();
+        Directory() { GlobalOptions::workingDirectory(""); }
+        ~Directory() { GlobalOptions::workingDirectory(previous); }
+    } directory;
+    TemporaryFile file(".xml");
+    file << mechanism;
+    file.close();
+
+    MixtureOptions options;
+    options.setStateModel("ChemNonEq1T");
+    options.setThermodynamicDatabase("RRHO");
+    options.setSpeciesDescriptor("N O NO N2 O2");
+    options.setDefaultComposition("N2: 0.79, O2: 0.21");
+    options.setMechanism(file.filename());
+    Mixture mix(options);
+
+    mix.equilibrate(6000.0, ONEATM);
+    std::vector<double> kf(mix.nReactions());
+    mix.forwardRateCoefficients(kf.data());
+    return kf;
+}
+
+/**
+ * Tests that the units of a mechanism hold for its own reactions only. They
+ * must reach neither the next mechanism nor a rate law created afterwards.
+ */
+TEST_CASE("Arrhenius units hold for their own mechanism only", "[kinetics]")
+{
+    // One rate, 5.7e3 T^0.42 exp(-357000/(Ru T)) m^3/(mol s), written in the
+    // standard units and with A in cm^3/(mol s) and Ea in kcal/mol
+    const std::string standard =
+        "<arrhenius A=\"5.7e+3\" n=\"0.42\" Ea=\"357000.0\" />";
+    const std::string other =
+        "<arrhenius A=\"5.7e+9\" n=\"0.42\" Ea=\"85.32504780114723\" />";
+    const std::string units =
+        "<arrhenius_units A=\"mol,cm,s,K\" E=\"kcal,mol,K\" />";
+    const std::string first = "<reaction formula=\"N2+O=NO+N\">";
+    const std::string second = "<reaction formula=\"NO+O=O2+N\">";
+
+    const std::string plain_file =
+        "<mechanism>" + first + standard + "</reaction></mechanism>";
+    const std::string units_file =
+        "<mechanism>" + units + first + other + "</reaction></mechanism>";
+    // A unit specifier holds for the reactions listed after it
+    const std::string mixed_file =
+        "<mechanism>" + first + standard + "</reaction>" + units +
+        second + other + "</reaction></mechanism>";
+    const std::string faulty_file =
+        "<mechanism>" + units + first +
+        "<arrhenius A=\"-1.0\" Ea=\"1.0\" /></reaction></mechanism>";
+
+    const double expected =
+        5.7e3 * std::pow(6000.0, 0.42) * std::exp(-357000.0/(RU*6000.0));
+    // A rate law that is created without a mechanism uses the standard units
+    auto checkStandardRateLaw = [] () {
+        const Arrhenius rate(
+            XmlElement("<arrhenius A=\"2.0\" n=\"1.0\" Ea=\"83144.6\" />"), 2);
+        CHECK(rate.A() == Approx(2.0).epsilon(1.0e-12));
+        CHECK(rate.T() == Approx(83144.6/RU).epsilon(1.0e-12));
+    };
+
+    const double alone = rateCoefficients(plain_file)[0];
+    CHECK(alone == Approx(expected).epsilon(1.0e-12));
+    checkStandardRateLaw();
+
+    SECTION("after a mechanism with other units") {
+        CHECK(rateCoefficients(units_file)[0] == Approx(expected).epsilon(1.0e-12));
+        checkStandardRateLaw();
+        CHECK(rateCoefficients(plain_file)[0] == alone);
+
+        const std::vector<double> mixed = rateCoefficients(mixed_file);
+        REQUIRE(mixed.size() == 2);
+        CHECK(mixed[0] == alone);
+        CHECK(mixed[1] == Approx(expected).epsilon(1.0e-12));
+        checkStandardRateLaw();
+        CHECK(rateCoefficients(plain_file)[0] == alone);
+    }
+
+    SECTION("after units that a program has set itself") {
+        Arrhenius::setUnits(XmlElement(units));
+        CHECK(rateCoefficients(plain_file)[0] == alone);
+        checkStandardRateLaw();
+    }
+
+    SECTION("after a mechanism that cannot be read") {
+        CHECK_THROWS(rateCoefficients(faulty_file));
+        checkStandardRateLaw();
+        CHECK(rateCoefficients(plain_file)[0] == alone);
+    }
+}
+
+/**
+ * Tests that a unit specifier with too few units is rejected with a message
+ * and that the units stay as they were.
+ */
+TEST_CASE("Incomplete Arrhenius unit lists are rejected", "[kinetics]")
+{
+    // The units return to the standard ones when this test ends
+    struct Reset {
+        Reset() { Arrhenius::resetUnits(); }
+        ~Reset() { Arrhenius::resetUnits(); }
+    } reset;
+
+    auto units = [] (const std::string& attributes) {
+        return XmlElement("<arrhenius_units " + attributes + " />");
+    };
+    // 2e6 cm^3/(mol s) is 2 m^3/(mol s) and 23.9 kcal/mol is 100 kJ/mol
+    auto checkRateLaw = [] (
+        const std::string& a, const std::string& ea, const std::string& t)
+    {
+        const std::string head = "<arrhenius A=\"" + a + "\" ";
+        const Arrhenius energy(XmlElement(head + "Ea=\"" + ea + "\" />"), 2);
+        CHECK(energy.A() == Approx(2.0).epsilon(1.0e-12));
+        CHECK(energy.T() == Approx(1.0e5/RU).epsilon(1.0e-12));
+        const Arrhenius temperature(XmlElement(head + "T=\"" + t + "\" />"), 2);
+        CHECK(temperature.T() == Approx(9000.0).epsilon(1.0e-12));
+    };
+    const std::string kcal = "23.900573613766728";
+
+    SECTION("complete lists and lists that are not given are accepted") {
+        CHECK_NOTHROW(Arrhenius::setUnits(
+            units("A=\"mol,cm,s,K\" E=\"kcal,mol,K\"")));
+        checkRateLaw("2.0e6", kcal, "9000.0");
+        // Only one of the two lists: the other one keeps the standard units
+        CHECK_NOTHROW(Arrhenius::setUnits(units("A=\"mol,cm,s,K\"")));
+        checkRateLaw("2.0e6", "1.0e5", "9000.0");
+        CHECK_NOTHROW(Arrhenius::setUnits(units("E=\"kcal,mol,K\"")));
+        checkRateLaw("2.0", kcal, "9000.0");
+        CHECK_NOTHROW(Arrhenius::setUnits(units("")));
+        checkRateLaw("2.0", "1.0e5", "9000.0");
+    }
+
+    SECTION("lists with too few units are rejected") {
+        const char* const short_lists[] = {
+            "A=\"mol,cm,s\" E=\"kcal,mol,K\"", "A=\"mol,cm\"", "A=\"mol\"",
+            "A=\"mol,cm,s,K\" E=\"kcal,mol\"", "E=\"kcal,mol\"", "E=\"kcal\""
+        };
+        for (const char* const list : short_lists) {
+            INFO(list);
+            // After a rejected list the standard units still hold
+            Arrhenius::resetUnits();
+            CHECK_THROWS(Arrhenius::setUnits(units(list)));
+            checkRateLaw("2.0", "1.0e5", "9000.0");
+
+            // and so do units which were set before it
+            Arrhenius::resetUnits();
+            Arrhenius::setUnits(units("A=\"mol,cm,s,K\" E=\"kcal,mol,K\""));
+            CHECK_THROWS(Arrhenius::setUnits(units(list)));
+            checkRateLaw("2.0e6", kcal, "9000.0");
+        }
+    }
+
+    SECTION("the message names the list") {
+        CHECK_THROWS_WITH(
+            Arrhenius::setUnits(units("A=\"mol,cm,s\"")),
+            Contains("Attribute A of arrhenius_units needs four units"));
+        CHECK_THROWS_WITH(
+            Arrhenius::setUnits(units("E=\"kcal,mol\"")),
+            Contains("Attribute E of arrhenius_units needs three units"));
+    }
+
+    SECTION("a mechanism file with a short list is not loaded") {
+        const std::string head = "<mechanism><arrhenius_units ";
+        const std::string tail =
+            " /><reaction formula=\"N2+O=NO+N\">"
+            "<arrhenius A=\"5.7e+9\" n=\"0.42\" T=\"42938.0\" />"
+            "</reaction></mechanism>";
+        CHECK_THROWS(rateCoefficients(
+            head + "A=\"mol,cm,s\" E=\"kcal,mol,K\"" + tail));
+        CHECK_THROWS(rateCoefficients(
+            head + "A=\"mol,cm,s,K\" E=\"kcal,mol\"" + tail));
+        const std::vector<double> kf = rateCoefficients(
+            head + "A=\"mol,cm,s,K\" E=\"kcal,mol,K\"" + tail);
+        REQUIRE(kf.size() == 1);
+        CHECK(kf[0] == Approx(5.7e3 * std::pow(6000.0, 0.42) *
+            std::exp(-42938.0/6000.0)).epsilon(1.0e-12));
+    }
+}
+
