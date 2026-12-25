@@ -259,6 +259,16 @@ N                 L 6/88N   1    0    0    0G   200.000  6000.000 1000.        1
  0.00000000E+00 0.00000000E+00 0.56104638E+05 0.41939088E+01 0.56850013E+05    4
 ```
 
+Above the high temperature of its entry, a species keeps the value of $`C_p^\circ/R_u`$ from
+there.  In `nasa7.dat` the entries of most gases, the air species among them, end at 6000 K.
+
+The coefficients are read as a Fortran program reads them.  The exponent may be written
+with `D`, may have a blank in the place of its sign and may come without its letter:
+`0.25D+01`, `0.25E 01` and `0.250+01` are all 2.5.  A tab counts as blanks up to the next
+multiple of eight columns.  An entry with one polynomial has zeros in the place of the
+other one.  Its polynomial then holds from the low to the high temperature, whatever the
+common temperature is.  The atomic symbols in columns 74-78 are not read.
+
 ### NASA 9-Coefficient Polynomials
 <a id="nasa-9"></a>
 
@@ -302,6 +312,10 @@ N2                Ref-Elm. Gurvich,1978 pt1 p280 pt2 p207.
  8.310139160D+08-6.420733540D+05 2.020264635D+02-3.065092046D-02 2.486903333D-06
 -9.705954110D-11 1.437538881D-15                 4.938707040D+06-1.672099740D+03
 ```
+
+Above the last temperature interval, a species keeps the value of $`C_p^\circ/R_u`$ from the
+end of that interval.  In `nasa9.dat` the intervals of the air species end at 20000 K, those of
+most other gases at 6000 K.
 
 ### Rigid-Rotator Harmonic-Oscillators
 <a id="rrho"></a>
@@ -348,6 +362,10 @@ N2                Ref-Elm. Gurvich,1978 pt1 p280 pt2 p207.
     </thermodynamics>
 </species>
 ```
+
+A species of `species.xml` without a `thermodynamics` element of type `RRHO` is not available
+with the RRHO databases.  A mixture which names it reports it as missing.  `H2O2` and `C2H6O`
+are such species.
 
 
 ## Reaction Mechanisms
@@ -428,6 +446,11 @@ Att. | Value                               | Description
 -----|-------------------------------------|-------------
 `A`  | quantity, length, time, temperature | units of pre-exponential factor
 `E`  | energy, quantity, temperature       | units of activation energy and characteristic temperature
+
+Without a unit specifier, `A` is in mol, m, s, K and `E` in J, mol, K.  A unit specifier
+holds for its own mechanism file only.  The next mechanism starts from these units again.
+An attribute that is given needs all of its units, four for `A` and three for `E`.  A
+shorter list is an error.  An attribute that is left out keeps the units above.
 
 ### Example Mechanism
 <a id="example-mechanism"></a>
@@ -551,6 +574,7 @@ type              | Description
 `from A*`         | Uses A* relationship to compute missing integral
 `from B*`         | Uses B* relationship to compute missing integral
 `from C*`         | Uses C* relationship to compute missing integral
+`from Q11-Q13`    | Estimates `Q14` or `Q15` from `Q11`, `Q12`, and `Q13`
 `Langevin`        | Based on the Langevin potential
 `Murphy`          | Implements Eq. (5) of [Murphy (1995)](bibliography.md#Murphy1995) for combining elastic and inelastic interactions
 `Pirani`          | Implements the Pirani potential, using the approximate curve-fits of [Laricchiuta et al. (2007)](bibliography.md#Laricchiuta2007)
@@ -714,6 +738,33 @@ the other two.  Simply use the `from C*` type for the missing integral, as in
 <Q11 type="from C*"/>
 ```
 and provide concrete types for the other two.
+
+#### from Q11-Q13
+<a id="collision_types_from_Q11_Q13"></a>
+
+Estimates $`\overline{Q}^{(1,4)}_{i,j}`$ or $`\overline{Q}^{(1,5)}_{i,j}`$ when the data for a
+pair stop at $`B^{*}_{ij}`$ and $`C^{*}_{ij}`$.  The third-order electron transport properties
+need both integrals for each electron-heavy pair.  All integrals $`\overline{Q}^{(1,s)}_{i,j}`$ are
+averages of the same cross section and cannot be chosen independently.  If
+$`\overline{Q}^{(1,4)}_{i,j}`$ and $`\overline{Q}^{(1,5)}_{i,j}`$ are set equal to
+$`\overline{Q}^{(1,3)}_{i,j}`$, the electron thermal conductivity can become infinite or
+negative.  With this type,
+```math
+\overline{Q}^{(1,4)}_{i,j} = \frac{m + 2 b}{5} \overline{Q}^{(1,3)}_{i,j}, \qquad
+\overline{Q}^{(1,5)}_{i,j} = \frac{m + 3 b}{6} \overline{Q}^{(1,4)}_{i,j},
+```
+where $`m = 3 \overline{Q}^{(1,2)}_{i,j} / \overline{Q}^{(1,1)}_{i,j}`$ and
+$`b = 4 \overline{Q}^{(1,3)}_{i,j} / \overline{Q}^{(1,2)}_{i,j} - m`$.  This is exact when the
+cross section is a power of the collision energy, for example $`m = 3`$ and $`b = 1`$ for a
+constant cross section.  It requires $`b > 0`$, which holds for the integrals of any real cross
+section.  Use the type for both integrals, as in
+```xml
+<Q14 type="from Q11-Q13"/>
+<Q15 type="from Q11-Q13"/>
+```
+and provide concrete types for the first three.  Prefer published integrals where they exist,
+and take all five from the same source.  Integrals from different sources can also make the
+electron thermal conductivity negative.
 
 #### Langevin
 <a id="collision_types_langevin"></a>
@@ -1516,9 +1567,11 @@ Note that only one surface balance equation is solved regardless of the thermody
 state model. When multi-temperature models are considered for the thermodynamics additional
 temperatures should be imposed on the surface. It is often a reasonable assumption to
 impose thermal equilibrium at the wall. This is achieved by setting the surface_feature
-option surface_in_thermal_equil `true`. If it is `false`, then any additional temperature
-beyond translations will be left unchanged, an assumption which can be used to impose an
-adiabatic boundary condition for the internal energy modes.
+option surface_in_thermal_equil `true`. If it is `false` or not given, then any additional
+temperature beyond translations will be left unchanged, an assumption which can be used to
+impose an adiabatic boundary condition for the internal energy modes. Free electrons then
+keep the last temperature and contribute to the pressure with it. The solver keeps the
+pressure of the state that was given to `setSurfaceState`.
 
 ### Using the GSI module
 <a id="gsi_example"></a>
@@ -1577,6 +1630,14 @@ of Mutation++ is presented.
     int m_nr = mix.nSurfaceReactions();
     mix.getSurfaceReactionRatesPerReaction(wdot_reac.data());
 ```
+
+The solver stops after 5 iterations unless `setIterationsSurfaceBalance` sets another
+limit. The Fortran routine is `mpp_set_iterations_surface_balance(n)`. It ends the program
+if the limit is below 1. The function `mpp_set_iterations_surface_balance_status(n)`
+returns -1 instead and keeps the former limit. It returns 0 if the limit was set. If the
+limit is reached before convergence, `solveSurfaceBalance` returns `false` and keeps the
+last iterate, so the next call continues from there. A wall energy balance that starts far
+from its solution needs about 6 to 16 iterations.
 
 Note that this example is not supposed to compile or run, but is there to indicate
 the most important features of the library.
