@@ -74,3 +74,65 @@ TEST_CASE("Converting thermodynamic properties of species and elements",
         )
     )
 }
+
+TEST_CASE("Element amounts are counted from the species amounts",
+        "[thermodynamic]"
+)
+{
+    // Ionized air with a different amount of each species, so that a mix-up
+    // shows.  The atoms are counted by hand from the formulas; an ion lacks
+    // one electron.
+    Mixture air("air_11");
+    REQUIRE(air.nSpecies() == 11);
+    REQUIRE(air.nElements() == 3);
+
+    std::vector<double> n(11), elements(3, -7.);
+    for (int j = 0; j < 11; ++j)
+        n[j] = 0.1 + 0.07*j;
+    const auto of = [&](const char* const name) {
+        const int j = air.speciesIndex(name);
+        REQUIRE(j >= 0);
+        return n[j];
+    };
+
+    air.elementMoles(n.data(), elements.data());
+    CHECK(elements[air.elementIndex("e-")] == Approx(
+        of("e-") - of("N+") - of("O+") - of("NO+") - of("N2+") - of("O2+"))
+        .margin(1.e-14));
+    CHECK(elements[air.elementIndex("N")] == Approx(
+        of("N+") + of("NO+") + 2.*of("N2+") + of("N") + of("NO") + 2.*of("N2"))
+        .epsilon(1.e-14));
+    CHECK(elements[air.elementIndex("O")] == Approx(
+        of("O+") + of("NO+") + 2.*of("O2+") + of("O") + of("NO") + 2.*of("O2"))
+        .epsilon(1.e-14));
+
+    // An equilibrium composition holds the elements it was made of, and no
+    // net charge.
+    std::vector<double> x(11);
+    REQUIRE(air.equilibriumComposition(6000., ONEATM, x.data()).first >= 0);
+    air.elementMoles(x.data(), elements.data());
+    CHECK(elements[air.elementIndex("N")]/elements[air.elementIndex("O")]
+        == Approx(0.79/0.21).epsilon(1.e-10));
+    CHECK(std::abs(elements[air.elementIndex("e-")]) < 1.e-12);
+
+    // Fewer species than in air and a condensed one: carbon in C2, C3 and
+    // graphite, oxygen in CO2.
+    MixtureOptions options;
+    options.setSpeciesDescriptor("CO2 C2 C3 C(gr)");
+    options.setThermodynamicDatabase("NASA-9");
+    options.setStateModel("ChemNonEq1T");
+    Mixture carbon(options);
+    REQUIRE(carbon.nSpecies() == 4);
+    REQUIRE(carbon.nElements() == 2);
+    const double amounts[4] = {0.3, 0.5, 0.7, 1.1};
+    std::vector<double> two(2, -7.);
+    carbon.elementMoles(amounts, two.data());
+    double c = 0.;
+    c += amounts[carbon.speciesIndex("CO2")];
+    c += 2.*amounts[carbon.speciesIndex("C2")];
+    c += 3.*amounts[carbon.speciesIndex("C3")];
+    c += amounts[carbon.speciesIndex("C(gr)")];
+    CHECK(two[carbon.elementIndex("C")] == Approx(c).epsilon(1.e-14));
+    CHECK(two[carbon.elementIndex("O")] ==
+        Approx(2.*amounts[carbon.speciesIndex("CO2")]).epsilon(1.e-14));
+}

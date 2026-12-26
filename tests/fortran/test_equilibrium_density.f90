@@ -15,7 +15,7 @@ program test_equilibrium_density
     real(kind=8), parameter :: DENSITIES(3) = [0.1_8, 1.0_8, 10.0_8]
 
     real(kind=8) :: xe(3), x(11), x_pressure(11), mw(11), vapour(3)
-    real(kind=8) :: P, rho, gas, mass, T_before, P_before
+    real(kind=8) :: P, rho, gas, mass, T_before, P_before, counted(3)
     integer :: found, k, iN, iNa, iMg, jN, jNa, jMg, jNaL, jMgS
     character(len=600) :: text
 
@@ -110,6 +110,19 @@ program test_equilibrium_density
     if (found /= 1) error stop 24
     if (abs(P/101325.0_8 - 1.0_8) > 1.0e-9_8) error stop 25
     if (maxval(abs(x - x_pressure)) > 1.0e-10_8) error stop 26
+    ! The elements counted from the species of that composition are those it
+    ! was made of, without net charge, and give the same state. They do not
+    ! sum to one.
+    counted = -7.0_8
+    call mpp_element_moles(x_pressure, counted)
+    if (abs(counted(mpp_element_index('N'))/counted(mpp_element_index('O')) &
+            - 0.79_8/0.21_8) > 1.0e-10_8) error stop 29
+    if (abs(counted(mpp_element_index('e-'))) > 1.0e-12_8) error stop 30
+    if (abs(sum(counted) - 1.0_8) < 0.1_8) error stop 31
+    found = mpp_equilibrium_composition_at_density(6000.0_8, rho, counted, x, P)
+    if (found /= 1) error stop 32
+    if (abs(P/101325.0_8 - 1.0_8) > 1.0e-9_8) error stop 33
+    if (maxval(abs(x - x_pressure)) > 1.0e-10_8) error stop 34
     ! Ten times the density is not the same state.
     found = mpp_equilibrium_composition_at_density(6000.0_8, 10.0_8*rho, xe, x, P)
     if (found /= 1) error stop 27

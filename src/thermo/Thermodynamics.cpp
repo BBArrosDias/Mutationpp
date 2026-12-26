@@ -1101,8 +1101,10 @@ void Thermodynamics::speciesSTGOverRT(double T, double* const p_g) const {
 void Thermodynamics::elementMoles(
     const double *const species_N, double *const element_N) const
 {
+    // The matrix holds a row for each species and a column for each element
     Map<VectorXd>(element_N, nElements()) =
-        Map<const VectorXd>(species_N, nSpecies()) * m_element_matrix;
+        m_element_matrix.transpose() *
+        Map<const VectorXd>(species_N, nSpecies());
 }
 
 //==============================================================================
