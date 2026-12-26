@@ -333,6 +333,35 @@ std::pair<int, int> Thermodynamics::equilibriumComposition(
 
 //==============================================================================
 
+std::pair<int, int> Thermodynamics::equilibriumCompositionAtDensity(
+    double T, double rho, const double* const p_Xe, double* const p_X,
+    double& P, MoleFracDef mdf) const
+{
+    // One mole of atoms with these fractions has the mass sum(x_i M_i) and,
+    // at this density, the volume mass/rho.
+    const int ne = nElements();
+    std::vector<double> moles(ne);
+    double sum = 0.0;
+    for (int i = 0; i < ne; ++i)
+        sum += p_Xe[i];
+    double mass = 0.0;
+    for (int i = 0; i < ne; ++i) {
+        moles[i] = p_Xe[i]/sum;
+        mass += moles[i]*atomicMass(i);
+    }
+
+    P = 0.0;
+    if (!(sum > 0.0) || !(mass > 0.0) || !(rho > 0.0) || !std::isfinite(mass) ||
+        !std::isfinite(rho)) {
+        std::fill(p_X, p_X+nSpecies(), 0.0);
+        return std::make_pair(-1, -1);
+    }
+
+    return mp_equil->equilibrateTV(T, mass/rho, moles.data(), p_X, P, mdf);
+}
+
+//==============================================================================
+
 void Thermodynamics::equilibrate(double T, double P, double* const p_Xe) const
 {
     mp_state->equilibrate(T, P, p_Xe);

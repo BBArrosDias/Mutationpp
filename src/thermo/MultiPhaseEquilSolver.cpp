@@ -447,6 +447,7 @@ MultiPhaseEquilSolver::MultiPhaseEquilSolver(
     const Thermodynamics& thermo, const bool pure_condensed) :
         m_thermo(thermo),
         m_pure_condensed(pure_condensed),
+        m_fixed_volume(false),
         m_solution(thermo),
         m_T(0.0),
         m_P(0.0)
@@ -771,6 +772,110 @@ void MultiPhaseEquilSolver::initPhases()
 
 //==============================================================================
 
+std::pair<int, int> MultiPhaseEquilSolver::equilibrateTV(
+    double T, double V, const double* const p_cv, double* const p_sv,
+    double& P, MoleFracDef mfd)
+{
+    P = 0.0;
+
+    // The reference pressure is the one of all atoms as a gas of atoms.  It
+    // sets the scale of the gas to the amount of atoms, and with it the
+    // condensed species that form are in the first guess.  At a temperature
+    // above zero it is positive and finite only if the temperature is
+    // finite, the volume is positive and finite, and there are atoms.
+    double atoms = 0.0;
+    for (int i = 0; i < m_ne; ++i)
+        atoms += p_cv[i];
+    const double P_ref = atoms*RU*T/V;
+    if (!(T > 0.0) || !(P_ref > 0.0) || !std::isfinite(P_ref)) {
+        m_T = 0.;
+        std::fill(p_sv, p_sv+m_ns, 0.);
+        return std::make_pair(-1, -1);
+    }
+
+    // Special case for 1 species
+    if (m_ns == 1) {
+        p_sv[0] = 1.0;
+        for (int i = 0; i < m_ne && m_thermo.nGas() == 1; ++i) {
+            if (m_B(0,i) > 0.0) {
+                P = p_cv[i]/m_B(0,i)*RU*T/V;
+                break;
+            }
+        }
+        return std::make_pair(0,0);
+    }
+
+    struct Reset {
+        bool& flag;
+        ~Reset() { flag = false; }
+    } reset = {m_fixed_volume};
+    m_fixed_volume = true;
+
+    const std::pair<int, int> result = equilibrate(T, P_ref, p_cv, p_sv, mfd);
+    if (result.first >= 0)
+        P = m_P;
+    return result;
+}
+
+//==============================================================================
+
+bool MultiPhaseEquilSolver::independentCondensedPhases(int incoming) const
+{
+    if (!m_pure_condensed)
+        return true;
+
+    const int* const p_sizes = m_solution.sizes();
+    const int* const p_sjr = m_solution.sjr();
+    const int* const p_cir = m_solution.cir();
+    const int ncr = m_solution.ncr();
+
+    std::vector<int> species;
+    for (int m = 1; m < m_solution.npr(); ++m)
+        species.push_back(p_sjr[p_sizes[m]]);
+    if (incoming >= 0)
+        species.push_back(p_sjr[p_sizes[incoming]]);
+    if (species.empty())
+        return true;
+
+    MatrixXd formulas(species.size(), ncr);
+    for (std::size_t k = 0; k < species.size(); ++k)
+        for (int i = 0; i < ncr; ++i)
+            formulas(k,i) = m_B(species[k], p_cir[i]);
+    return ColPivHouseholderQR<MatrixXd>(formulas).rank() == int(species.size());
+}
+
+//==============================================================================
+
+bool MultiPhaseEquilSolver::toPressureForm()
+{
+    const int ng = m_solution.sizes()[1];
+    double moles = 0.0;
+    for (int j = 0; j < ng; ++j)
+        moles += m_solution.y()[j]*m_solution.y()[j];
+
+    // m_P is the pressure that the atoms have as a gas of atoms
+    const double P = m_P*moles/elementMoles();
+    if (!(P > 0.0) || !std::isfinite(P))
+        return false;
+
+    // g of a gas species holds ln(p), and the scale of the gas is V p/(R T)
+    m_solution.shiftPhase(0, std::log(P/m_P));
+    m_P = P;
+    return true;
+}
+
+//==============================================================================
+
+double MultiPhaseEquilSolver::elementMoles() const
+{
+    double atoms = 0.0;
+    for (int i = 0; i < m_ne; ++i)
+        atoms += mp_c[i];
+    return atoms;
+}
+
+//==============================================================================
+
 std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
     double T, double P, const double* const p_cv, double* const p_sv,
     MoleFracDef mfd)
@@ -812,8 +917,9 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
         return failure();
     }
     if (m_solution.sjr()[0] >= m_thermo.nGas()) {
-        // There is no gas composition for IN_PHASE wall calculations.
-        if (mfd != GLOBAL) return failure();
+        // There is no gas composition for IN_PHASE wall calculations, and no
+        // pressure at fixed volume.
+        if (mfd != GLOBAL || m_fixed_volume) return failure();
         m_niters = m_nnewts = 0;
         m_solution.unpackMoleFractions(p_sv, mfd);
         return std::make_pair(0,0);
@@ -954,7 +1060,11 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
             // Do not return an unstable solution or cycle between phase sets.
             if (++restarts > 2*m_np)
                 return failure();
-            if (m_solution.npr() == m_solution.ncr()) {
+            // At fixed volume the gas is no free amount in the phase rule,
+            // and a condensed species that is a combination of those present
+            // can only take the place of one of them.
+            if (m_solution.npr() - (m_fixed_volume ? 1 : 0) == m_solution.ncr() ||
+                (m_fixed_volume && !independentCondensedPhases(phase))) {
                 if (!exchangePhase(phase)) return failure();
             } else {
                 // Add a zero-amount phase to the feasible endpoint.
@@ -1004,6 +1114,9 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
     #ifdef SAVE_EIGEN_SCRIPT
         rates(dx, true);
     #endif
+
+    if (m_fixed_volume && !toPressureForm())
+        return failure();
 
     // Finally, unwrap the solution for the user and return convergence stats
     m_solution.unpackMoleFractions(p_sv, mfd);
@@ -1082,6 +1195,13 @@ void MultiPhaseEquilSolver::rates(VectorXd& dx, bool save)
     for (int m = 0; m < npr; j = ++m) {
         j = p_sizes[m]; n = p_sizes[m+1]-j;
         b(m) = y.segment(j,n).dot((H*dlamg - ydg).segment(j,n));
+    }
+
+    // At fixed volume the scale of the gas is given and does not move
+    if (m_fixed_volume) {
+        A.col(0).setZero();
+        A(0,0) = 1.0;
+        b(0) = 0.0;
     }
 
     // Solve for d(lnNbar)/ds
@@ -1348,7 +1468,8 @@ bool MultiPhaseEquilSolver::initialConditions(
         return false;
 
     // Check to see if we can reuse the previous solution
-    if (!(composition_change || temperature_change || pressure_change || m_np != 1)) {
+    if (!(composition_change || temperature_change || pressure_change ||
+          m_np != 1 || m_fixed_volume)) {
         // Can use the previous solution (just need to get g(0) which is the
         // g* from the previous solution, which is the current g because s = 1)
         std::copy(m_solution.g(), m_solution.g()+m_ns, mp_g0);
@@ -1359,12 +1480,14 @@ bool MultiPhaseEquilSolver::initialConditions(
 
     if (!seedActivePhases())
         return false;
-    if (m_np > 1 && condensedOnly())
+    // At fixed volume the gas is always there, however thin.
+    if (m_np > 1 && !m_fixed_volume && condensedOnly())
         return true;
 
     const int* const p_sizes = m_solution.sizes();
     // Make sure that we initially satisfy the phase rule
-    while (m_solution.npr() > m_solution.ncr()) {
+    while (m_solution.npr() - (m_fixed_volume ? 1 : 0) > m_solution.ncr() ||
+           (m_fixed_volume && !independentCondensedPhases(-1))) {
         double min_value = 0.0;
         int min_index = 1;
         for (int j = p_sizes[1]; j < p_sizes[2]; ++j)
@@ -1469,30 +1592,46 @@ bool MultiPhaseEquilSolver::exchangePhase(int phase)
     const int* species = m_solution.sjr();
     const int incoming = species[sizes[phase]];
     const auto& B = m_solution.reducedMatrix(m_B, m_Br);
-    MatrixXd D = MatrixXd::Zero(n,n);
+    // At fixed volume the amounts of the gas species stay and the phases
+    // that change are the condensed ones, which may be fewer than n.
+    const int first = m_fixed_volume ? 1 : 0;
+    const int np = m_fixed_volume ? m_solution.npr()-1 : n;
+    MatrixXd D = MatrixXd::Zero(n,np);
     VectorXd rhs(n), amounts = VectorXd::Zero(m_ns);
-    for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < sizes[first]; ++j)
+        amounts[species[j]] = m_solution.y()[j]*m_solution.y()[j];
+    for (int i = 0; i < n; ++i)
         rhs[i] = -m_B(incoming,m_solution.cir()[i]);
-        for (int j = sizes[i]; j < sizes[i+1]; ++j) {
+    for (int i = 0; i < np; ++i) {
+        for (int j = sizes[first+i]; j < sizes[first+i+1]; ++j) {
             amounts[species[j]] = m_solution.y()[j]*m_solution.y()[j];
             D.col(i) += B.row(j).transpose()*amounts[species[j]];
         }
     }
+    // At fixed volume each column is one species.  Taken without its amount
+    // the system is solved to rounding however little of a species there is.
+    VectorXd scale = VectorXd::Ones(np);
+    if (m_fixed_volume) {
+        scale = D.colwise().norm();
+        if (!(scale.minCoeff() > 0.)) return false;
+        D *= scale.cwiseInverse().asDiagonal();
+    }
     JacobiSVD<MatrixXd> svd(D, ComputeFullU | ComputeFullV);
-    if (svd.rank() != n) return false;
-    const VectorXd change = svd.solve(rhs);
+    if (svd.rank() != np) return false;
+    VectorXd change = svd.solve(rhs);
     if (!change.allFinite() || (D*change-rhs).norm() > ms_eps_abs)
         return false;
+    change = change.cwiseQuotient(scale);
     Eigen::Index leaving;
     const double minimum = change.minCoeff(&leaving);
-    if (minimum >= 0. || leaving == 0) return false;
+    if (minimum >= 0. || first + leaving == 0) return false;
     amounts[incoming] = -1./minimum;
-    for (int i = 0; i < n; ++i)
-        for (int j = sizes[i]; j < sizes[i+1]; ++j)
+    for (int i = 0; i < np; ++i)
+        for (int j = sizes[first+i]; j < sizes[first+i+1]; ++j)
             amounts[species[j]] *= 1.-change[i]/minimum;
 
     m_solution.addPhase(phase);
-    m_solution.removePhase(leaving);
+    m_solution.removePhase(first + leaving);
     for (int j = 0; j < m_solution.nsr(); ++j)
         mp_ming[j] = amounts[species[j]];
     return true;
@@ -1543,6 +1682,11 @@ void MultiPhaseEquilSolver::initZeroResidualSolution(
 		for ( ; j < p_sizes[m+1]; ++j)
 			p_Nbar[m] += p_N[j];
 	}
+
+	// At fixed volume the scale of the gas is given: V p/(R T) with the
+	// reference pressure, which is the amount of atoms
+	if (m_fixed_volume)
+		p_Nbar[0] = elementMoles();
 
 	// Compute RHS of lambda least-squares problem (temporarily store in g0)
 	for (int m = 0, j = 0; m < npr; ++m) {
@@ -1750,6 +1894,12 @@ void MultiPhaseEquilSolver::formSystemMatrix(Eigen::MatrixXd& A) const
         
         A(mk,mk) -= std::exp(p_lnNbar[m]);
     }
+
+    // At fixed volume the scale of the gas is no unknown
+    if (m_fixed_volume) {
+        A.col(ncr).head(ncr).setZero();
+        A(ncr,ncr) = 1.0;
+    }
 }
 
 //==============================================================================
@@ -1781,6 +1931,10 @@ void MultiPhaseEquilSolver::computeResidual(Eigen::VectorXd& r) const
         for (int j = p_sizes[m]; j < p_sizes[m+1]; j++)
             r(jk) += p_y[j] * p_y[j];
     }
+
+    // At fixed volume the amounts of the gas species need not sum to its scale
+    if (m_fixed_volume)
+        r(ncr) = 0.0;
 }
 
 //==============================================================================

@@ -338,6 +338,30 @@ public:
     }
 
     /**
+     * Computes the equilibrium composition and the pressure of the mixture at
+     * the given temperature, density and elemental mole fractions: the
+     * minimum of the Helmholtz energy.  The density is the mass of all
+     * species, gas and condensed, per volume.  The gas is ideal and the
+     * condensed species take no volume.  Unlike a given pressure, a given
+     * density lets a condensed species and its vapour be present together;
+     * the pressure is then the vapour pressure.  The call leaves the state of
+     * the mixture untouched.  Like equilibriumComposition(), it replaces the
+     * solution that the equilibrium solver holds.
+     *
+     * @param T    temperature in K
+     * @param rho  density in kg/m^3
+     * @param p_Xe elemental mole fractions, scaled here to a sum of one
+     * @param p_X  on return, species mole fractions
+     * @param P    on return, pressure in Pa
+     * @return As equilibriumComposition(): both counts are -1, the mole
+     * fractions zero and the pressure zero if no solution was found or if
+     * temperature, density or the fractions are no physical input.
+     */
+    std::pair<int, int> equilibriumCompositionAtDensity(
+        double T, double rho, const double* const p_Xe, double* const p_X,
+        double& P, MoleFracDef mdf = GLOBAL) const;
+
+    /**
      * Computes the equilibrium composition of the mixture at the given fixed
      * temperature, pressure, and elemental moles/mole fractions.
      */

@@ -158,6 +158,32 @@ public:
     std::pair<int,int> equilibrate(
         double T, double P, const double *const p_ev, double *const p_sv,
         MoleFracDef mfd = GLOBAL);
+
+    /**
+     * Computes the equilibrium composition at a given temperature and volume,
+     * the minimum of the Helmholtz energy, with the method of equilibrate().
+     * The gas is ideal and the condensed species take no volume.  The amount
+     * of a gas species is then
+     * \f[ N_j = \frac{V p}{R T} \exp\left(-g_j(T,p) +
+     *     \sum_i B_{ji} \lambda_i\right) \f]
+     * for any reference pressure \f$p\f$, so that the amount of gas is no
+     * unknown and has no equation.  The gas takes part with as many phases
+     * fewer in the phase rule: a condensed species and its vapour can be
+     * present together.  The pressure follows from the amounts of the gas
+     * species.  On return the solver holds the solution as the one of
+     * equilibrate() at that pressure.
+     *
+     * @param T    temperature in K
+     * @param V    volume in m^3 that holds the amounts p_ev
+     * @param p_ev amounts of the elements in mol
+     * @param p_sv on return, species mole fractions
+     * @param P    on return, pressure in Pa, zero after a failure
+     * @return As equilibrate().  The call also fails if no gas species can
+     * form from the elements that are present.
+     */
+    std::pair<int,int> equilibrateTV(
+        double T, double V, const double *const p_ev, double *const p_sv,
+        double& P, MoleFracDef mfd = GLOBAL);
     
     /**
      * Adds an additional linear constraint to the equilibrium solver.
@@ -390,6 +416,17 @@ private:
          * updated however.
          */
         void setG(const double* const p_g0, const double* const p_g, double s);
+
+        /**
+         * Adds the same number to lnNbar of a phase and to the g of its
+         * species, which leaves the amounts of the species as they are.
+         */
+        void shiftPhase(int m, double shift)
+        {
+            mp_lnNbar[m] += shift;
+            for (int j = mp_sizes[m]; j < mp_sizes[m+1]; ++j)
+                mp_g[mp_sjr[j]] += shift;
+        }
         
         /**
          * Sets the solution vector.
@@ -496,6 +533,26 @@ private:
     	double* const p_N, double* const p_Nbar, double* const p_lambda);
 
     /**
+     * Rewrites a solution found at fixed volume for the pressure that the gas
+     * has, which makes it the solution at that pressure.
+     * @return false if the gas has no pressure
+     */
+    bool toPressureForm();
+
+    /**
+     * Returns the amount of all atoms in the constraints of the last solve.
+     */
+    double elementMoles() const;
+
+    /**
+     * Tells whether the active pure condensed species, with the species of
+     * the phase "incoming" if that is not negative, are independent: none is
+     * a combination of the others.  Those that are not cannot be present
+     * together.
+     */
+    bool independentCondensedPhases(int incoming) const;
+
+    /**
      * Computes the solution derivative with respect to \f$s\f$ at constant
      * residual.
      */
@@ -581,6 +638,11 @@ private:
     double* mp_c;
     
     bool m_pure_condensed;
+
+    // Set during equilibrateTV(): the volume is given and m_P is only the
+    // reference pressure, that of the atoms as a gas of atoms in the volume.
+    // Placed here it leaves the size of the class as it was.
+    bool m_fixed_volume;
     
     int m_niters;
     int m_nnewts;
