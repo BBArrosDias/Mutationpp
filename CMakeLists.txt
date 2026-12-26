@@ -300,6 +300,15 @@ if (ENABLE_TESTING OR ENABLE_COVERAGE)
         add_test(NAME fortran_surface_elements COMMAND test_surface_elements
             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
         set_tests_properties(fortran_surface_elements PROPERTIES LABELS "fortran;equilibrium")
+        # One of its mixtures is test data.
+        add_executable(test_equilibrium_density tests/fortran/test_equilibrium_density.f90)
+        target_link_libraries(test_equilibrium_density PRIVATE mutation++_fortran)
+        target_include_directories(test_equilibrium_density PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        add_test(NAME fortran_equilibrium_density COMMAND test_equilibrium_density
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
+        set_tests_properties(fortran_equilibrium_density PROPERTIES
+            LABELS "air11;fortran;equilibrium")
     endif()
     add_subdirectory(examples)
 endif()

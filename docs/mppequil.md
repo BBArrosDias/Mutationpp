@@ -12,6 +12,8 @@ Compute equilibrium properties for mixture over a set of temperatures and pressu
         --no-header     no table header will be printed
     -T                  temperature range in K "T1:dT:T2" or simply T (default = 300:100:15000 K)
     -P                  pressure range in Pa "P1:dP:P2" or simply P (default = 1 atm)
+        --density       density range in kg/m^3 "R1:dR:R2" or simply R, in place of -P; the pressure follows from it
+                        (mass of all species per volume of gas; prints mixture values 0-3,5, species values 0,2, other values 1-4)
     -B                  magnitude of the magnetic field in teslas (default = 0 T)
     -m                  list of mixture values to output (see below)
     -s                  list of species values to output (see below)
@@ -109,4 +111,7 @@ Other values (same format as mixture values):
 
 Example:
     mppequil -T 300:100:15000 -P 101325 -m 1-3,8 air11
+
+Vapour pressure of sodium at 1 kg/m^3 (column P), with the mole fractions of its vapour and liquid:
+    mppequil -T 600:100:1300 --density 1 -m 0,1 -s 0 --thermo-db NASA-9 --species-list "Na Na2 Na(cr) Na(L)"
 ```

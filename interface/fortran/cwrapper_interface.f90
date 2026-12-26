@@ -81,6 +81,21 @@ module mutationpp
             integer, intent(in) :: vars
         end function
 
+        ! Equilibrium composition and pressure for a temperature in K, a density
+        ! in kg/m^3 and the amounts of the elements (mole fractions, or amounts
+        ! in any common unit). The density is the mass of all species, condensed
+        ! ones included, per volume of gas. X holds the mole fractions of all
+        ! species. With a condensed species and its vapour both present, P is
+        ! the vapour pressure. The state of the mixture stays as it is.
+        ! Returns 1 with the answer, 0 if there is none (X and P are then
+        ! zero), as for input that is not physical, and -1 after an error if
+        ! errors are returned.
+        integer function mpp_equilibrium_composition_at_density(T, rho, Xe, X, P)
+            real(kind=8), intent(in) :: T, rho, Xe(*)
+            ! Results. After a returned error they keep their former values.
+            real(kind=8), intent(inout) :: X(*), P
+        end function
+
         integer function mpp_nelements()
         end function
     

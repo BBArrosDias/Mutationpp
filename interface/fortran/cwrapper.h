@@ -291,6 +291,27 @@ void NAME_MANGLE(equilibrium_composition)(double* T, double* P, double* X);
 void NAME_MANGLE(pyro_equilibrium_composition)(double* T, double* P, double* el, double* X);
 
 /**
+ * Gives the equilibrium composition and the pressure for a temperature, a
+ * density and the amounts of the elements.  The density is the mass of all
+ * species, condensed ones included, per volume of gas.  A condensed species
+ * and its vapour can be present together, and P is then the vapour pressure.
+ * The state of the mixture stays as it is.
+ *
+ * Returns 1 with the answer, 0 if there is none (X and P are then zero), as
+ * for input that is not physical, and -1 after an error if errors are
+ * returned (X and P then keep their former values).
+ *
+ * @param T   - temperature in K
+ * @param rho - density in kg/m^3
+ * @param Xe  - element mole fractions, or amounts in any common unit
+ * @param X   - species mole fractions on return, condensed species included
+ * @param P   - pressure in Pa on return
+ */
+int NAME_MANGLE(equilibrium_composition_at_density)(
+    const double* const T, const double* const rho, const double* const Xe,
+    double* const X, double* const P);
+
+/**
  * Sets the current state of the mixture with the appropriate variable set.
  * With ChemNonEqTTv, energies without matching temperatures give a meaningless
  * state without an error. Use set_state_status to detect them.

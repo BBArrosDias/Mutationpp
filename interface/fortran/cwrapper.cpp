@@ -442,6 +442,22 @@ void NAME_MANGLE(pyro_equilibrium_composition)(double* T, double* P, double* el,
 }
 
 //==============================================================================
+int NAME_MANGLE(equilibrium_composition_at_density)(
+    const double* const T, const double* const rho, const double* const Xe,
+    double* const X, double* const P)
+{
+    return guard("mpp_equilibrium_composition_at_density", -1, [=] {
+        // Solved in the work array, so that an error leaves X and P alone.
+        double pressure = 0.0;
+        const bool found = p_mix->equilibriumCompositionAtDensity(
+            *T, *rho, Xe, p_work_species, pressure).first >= 0;
+        std::copy(p_work_species, p_work_species+p_mix->nSpecies(), X);
+        *P = pressure;
+        return found ? 1 : 0;
+    });
+}
+
+//==============================================================================
 void NAME_MANGLE(set_state)(double* v1, double* v2, int* vars)
 {
     guard("mpp_set_state", [=] { p_mix->setState(v1, v2, *vars); });

@@ -176,6 +176,12 @@ typedef struct {
     double dP;
     double B;
 
+    // Density range, given in place of the pressure
+    bool   at_density;
+    double rho1;
+    double rho2;
+    double drho;
+
     std::vector<int> mixture_indices;
     std::vector<int> species_indices;
     std::vector<int> reaction_indices;
@@ -227,6 +233,8 @@ void printHelpMessage(const char* const name)
     cout << tab << "    --no-header     no table header will be printed" << endl;
     cout << tab << "-T                  temperature range in K \"T1:dT:T2\" or simply T (default = 300:100:15000 K)" << endl;
     cout << tab << "-P                  pressure range in Pa \"P1:dP:P2\" or simply P (default = 1 atm)" << endl;
+    cout << tab << "    --density       density range in kg/m^3 \"R1:dR:R2\" or simply R, in place of -P; the pressure follows from it" << endl;
+    cout << tab << "                    (mass of all species per volume of gas; prints mixture values 0-3,5, species values 0,2, other values 1-4)" << endl;
     cout << tab << "-B                  magnitude of the magnetic field in teslas (default = 0 T)" << endl;
     cout << tab << "-m                  list of mixture values to output (see below)" << endl;
     cout << tab << "-s                  list of species values to output (see below)" << endl;
@@ -316,6 +324,27 @@ bool parseRange(const std::string& range, double& x1, double& x2, double& dx)
     }
 
     return true;
+}
+
+// Tells whether each of the given values is one of the named ones
+bool allNamed(
+    const std::vector<int>& indices, const OutputQuantity* const p_quantities,
+    const char* const names)
+{
+    for (std::size_t i = 0; i < indices.size(); ++i)
+        if (std::string(names).find(
+                " " + p_quantities[indices[i]].name + " ") == std::string::npos)
+            return false;
+    return true;
+}
+
+// Tells whether the requested values can be printed at given density
+bool printableAtDensity(const Options& opts)
+{
+    return allNamed(opts.mixture_indices, mixture_quantities, " Th P B rho Mw ")
+        && allNamed(opts.species_indices, species_quantities, " X Y ")
+        && opts.reaction_indices.empty()
+        && allNamed(opts.other_indices, other_quantities, " pi_i N_p iters newts ");
 }
 
 // Parses an index list of the form 1-3,7,9 for example
@@ -446,6 +475,21 @@ Options parseOptions(int argc, char** argv)
         opts.dP = ONEATM;
     }
 
+    // Get the density range.  It takes the place of the pressure.
+    opts.at_density = optionExists(argc, argv, "--density");
+    opts.rho1 = opts.rho2 = opts.drho = 0.0;
+    if (opts.at_density) {
+        if (optionExists(argc, argv, "-P")) {
+            cout << "Give the pressure (-P) or the density (--density), not both!" << endl;
+            exit(1);
+        }
+        if (!parseRange(getOption(argc, argv, "--density"),
+                opts.rho1, opts.rho2, opts.drho)) {
+            cout << "Bad format for density range!" << endl;
+            printHelpMessage(argv[0]);
+        }
+    }
+
     // Get the magnetic field strength
     if (optionExists(argc, argv, "-B")) {
         opts.B = atof(getOption(argc, argv, "-B").c_str());
@@ -495,6 +539,15 @@ Options parseOptions(int argc, char** argv)
     } else {
         opts.use_scientific = false;
         opts.precision      = 0;
+    }
+
+    // At given density the state of the mixture is not set, so only the
+    // values that follow from the answer of the solver can be printed.
+    if (opts.at_density && !printableAtDensity(opts)) {
+        cout << "With --density only mixture values 0-3,5 (Th, P, B, rho, Mw), "
+             << "species values 0,2 (X, Y) and other values 1-4 (pi_i, N_p, "
+             << "iters, newts) can be printed!" << endl;
+        exit(1);
     }
 
     // If
@@ -645,6 +698,84 @@ void writeHeader(
 }
 
 
+// Writes the table for the given temperatures and densities.  The pressure
+// follows from the two.  The state of the mixture is not set from these
+// answers (a liquid with its vapour has no unique composition at its
+// temperature and pressure), so the values come from the answer itself.
+void writeTableAtDensity(
+    const Options& opts, Mutation::Mixture& mix,
+    const std::vector<int>& column_widths)
+{
+    const int ns = mix.nSpecies();
+    std::vector<double> X(ns), values(std::max(ns, mix.nElements()));
+    std::vector<int>::const_iterator iter;
+
+    for (double rho = opts.rho1; rho <= opts.rho2; rho += opts.drho) {
+        for (double T = opts.T1; T <= opts.T2; T += opts.dT) {
+            double P = 0.0;
+            if (mix.equilibriumCompositionAtDensity(
+                    T, rho, mix.getDefaultComposition(), X.data(), P).first < 0)
+                throw Error("Equilibrium failure")
+                    << "T = " << T << " K, density = " << rho << " kg/m^3";
+            int cw = 0;
+
+            // Mixture properties
+            iter = opts.mixture_indices.begin();
+            for ( ; iter < opts.mixture_indices.end(); ++iter) {
+                const std::string& name = mixture_quantities[*iter].name;
+                double value = 0.0;
+
+                if (name == "Th")
+                    value = T;
+                else if (name == "P")
+                    value = P;
+                else if (name == "B")
+                    value = mix.getBField();
+                else if (name == "rho")
+                    value = rho;
+                else if (name == "Mw")
+                    value = mix.mixtureMwMole(X.data());
+
+                cout << setw(column_widths[cw++]) << value;
+            }
+
+            // Species properties
+            iter = opts.species_indices.begin();
+            for ( ; iter < opts.species_indices.end(); ++iter) {
+                if (species_quantities[*iter].name == "X")
+                    values.assign(X.begin(), X.end());
+                else
+                    mix.convert<Thermodynamics::X_TO_Y>(X.data(), values.data());
+
+                for (int i = 0; i < ns; ++i)
+                    cout << setw(column_widths[cw++]) << values[i];
+            }
+
+            // Other properties, as the solver holds them
+            iter = opts.other_indices.begin();
+            for ( ; iter < opts.other_indices.end(); ++iter) {
+                const std::string& name = other_quantities[*iter].name;
+
+                if (name == "pi_i") {
+                    mix.elementPotentials(values.data());
+                    for (int i = 0; i < mix.nElements(); ++i)
+                        cout << setw(column_widths[cw++]) << values[i];
+                } else if (name == "N_p") {
+                    mix.phaseMoles(values.data());
+                    for (int i = 0; i < mix.nPhases(); ++i)
+                        cout << setw(column_widths[cw++]) << values[i];
+                } else if (name == "iters") {
+                    cout << setw(column_widths[cw++]) << mix.nEquilibriumSteps();
+                } else if (name == "newts") {
+                    cout << setw(column_widths[cw++]) << mix.nEquilibriumNewtons();
+                }
+            }
+
+            cout << endl;
+        }
+    }
+}
+
 /**
  * @page mppequil Mutation++ Equilibrium Properties (mppequil)
  *
@@ -703,7 +834,11 @@ int main(int argc, char** argv)
         cout << std::scientific;
     }
 
-    for (double P = opts.P1; P <= opts.P2; P += opts.dP) {
+    // At given density the table comes from the answers of the solver
+    if (opts.at_density)
+        writeTableAtDensity(opts, mix, column_widths);
+
+    for (double P = opts.P1; !opts.at_density && P <= opts.P2; P += opts.dP) {
         for (double T = opts.T1; T <= opts.T2; T += opts.dT) {
             // Compute the equilibrium composition
             mix.setState(&P, &T, 1);
