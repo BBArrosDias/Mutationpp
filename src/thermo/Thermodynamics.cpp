@@ -437,6 +437,15 @@ double Thermodynamics::pressure(
     for (int i = 0; i < nGas(); ++i)
         pressure += Y[i] / speciesMw(i);
     pressure *= rho * T * RU;
+
+    // The density is that of the gas alone and Y may hold liquid and solid
+    if (nGas() < nSpecies()) {
+        double gas = 0.0;
+        for (int i = 0; i < nGas(); ++i)
+            gas += Y[i];
+        pressure = (gas > 0.0 ? pressure / gas : 0.0);
+    }
+
     return pressure;
 }
 
@@ -449,6 +458,15 @@ double Thermodynamics::density(
     for (int i = 0; i < nGas(); ++i)
         density += X[i] * speciesMw(i);
     density *= P / (RU * T);
+
+    // Of the gas alone, whatever share of X is liquid or solid
+    if (nGas() < nSpecies()) {
+        double gas = 0.0;
+        for (int i = 0; i < nGas(); ++i)
+            gas += X[i];
+        density = (gas > 0.0 ? density / gas : 0.0);
+    }
+
     return density;
 }
 
@@ -456,8 +474,18 @@ double Thermodynamics::density(
 
 double Thermodynamics::density() const
 {
-    return numberDensity() * mixtureMw() / NA;
+    if (nGas() == nSpecies())
+        return numberDensity() * mixtureMw() / NA;
     //return density(mp_state->T(), mp_state->P(), mp_state->X());
+
+    // The mass of the gas alone: liquid and solid species are left out
+    const double* const p_X = mp_state->X();
+    double moles = 0.0, mass = 0.0;
+    for (int i = 0; i < nGas(); ++i) {
+        moles += p_X[i];
+        mass += p_X[i] * speciesMw(i);
+    }
+    return (moles > 0.0 ? numberDensity() * mass / (moles * NA) : 0.0);
 }
 
 //==============================================================================
@@ -465,8 +493,44 @@ double Thermodynamics::density() const
 void Thermodynamics::densities(double* const p_rho) const
 {
     double rho = density();
+
+    // The mass fractions count liquid and solid species, the density does not
+    if (nGas() < nSpecies()) {
+        double gas = 0.0;
+        for (int i = 0; i < nGas(); ++i)
+            gas += Y()[i];
+        rho = (gas > 0.0 ? rho / gas : 0.0);
+    }
+
     for (int i = 0; i < nGas(); ++i)
         p_rho[i] = rho * Y()[i];
+}
+
+//==============================================================================
+
+double Thermodynamics::gasMoleFraction() const
+{
+    if (nGas() == nSpecies())
+        return 1.0;
+
+    const double* const p_X = mp_state->X();
+    double gas = 0.0;
+    for (int i = 0; i < nGas(); ++i)
+        gas += p_X[i];
+    return gas;
+}
+
+//==============================================================================
+
+double Thermodynamics::pressureVolumeMass() const
+{
+    if (nGas() == nSpecies())
+        return P() / density();
+
+    // A mole of gas carries P/n, and a kg of mixture holds gas/Mw moles of it
+    const double gas = gasMoleFraction();
+    return (gas > 0.0 ?
+        gas * NA * P() / (numberDensity() * mixtureMw()) : 0.0);
 }
 
 //==============================================================================
@@ -508,13 +572,14 @@ void Thermodynamics::speciesCvOverR(
     mp_thermodb->cp(Th, Te, Tr, Tv, Tel, p_cv, p_cvt, p_cvr, p_cvv, p_cvel);
 
     // WARNING: the total cv only makes sense at thermal equilibrium    
+    // Liquid and solid species have a single heat capacity
     if (p_cv != NULL) {
-        for (int i = 0; i < nSpecies(); ++i)
+        for (int i = 0; i < nGas(); ++i)
             p_cv[i] -= 1.0;
     }
     
     if (p_cvt != NULL) {
-        for (int i = 0; i < nSpecies(); ++i)
+        for (int i = 0; i < nGas(); ++i)
             p_cvt[i] -= 1.0;
     }
     
