@@ -795,6 +795,18 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrate(
         std::fill(p_sv, p_sv+m_ns, 0.);
         return std::make_pair(-1, -1);
     };
+    // There is no equilibrium for a temperature or pressure that is not a
+    // positive, finite number, nor for constraint values that are not finite.
+    // The Gibbs energies and the linear programs of the initial conditions
+    // would hold numbers that are not finite.
+    bool physical =
+        T > 0.0 && P > 0.0 && std::isfinite(T) && std::isfinite(P);
+    for (int i = 0; i < m_nc && physical; ++i)
+        physical = std::isfinite(p_cv[i]);
+    if (!physical) {
+        DEBUG("input is not a physical state!" << endl)
+        return failure();
+    }
     if (!initialConditions(T, P, p_cv)) {
         DEBUG("could not compute the initial conditions!" << endl)
         return failure();
