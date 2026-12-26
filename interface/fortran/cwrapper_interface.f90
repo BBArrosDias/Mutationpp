@@ -198,6 +198,21 @@ module mutationpp
         integer function mpp_set_iterations_surface_balance_status(iterations)
             integer, intent(in) :: iterations
         end function
+
+        ! Surface mass balance as mpp_surface_mass_balance_general, with the
+        ! part of each element of the mixture in Bc returned in Bk. The parts
+        ! of the elements of the condensed phase sum to Bc, which is not
+        ! limited to 1e-15 from below here. Returns 1 if the condensed species
+        ! at the wall can take up the condensed phase in any amount, 0 if not,
+        ! as when one of its elements is used up (Bc then depends on the amount
+        ! of condensed phase assumed), and -1 after an error if errors are
+        ! returned.
+        integer function mpp_surface_mass_balance_elements( &
+                Yke, Ykg, Ykc, T, P, Bg, Bc, hw, Bk, Xs)
+            real(kind=8), intent(in) :: Yke(*), Ykg(*), Ykc(*), T, P, Bg
+            ! Results. After a returned error they keep their former values.
+            real(kind=8), intent(inout) :: Bc, hw, Bk(*), Xs(*)
+        end function
     end interface
 
     contains

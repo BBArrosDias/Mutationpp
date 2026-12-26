@@ -750,6 +750,18 @@ void NAME_MANGLE(surface_mass_balance_general)
 }
 
 //==============================================================================
+int NAME_MANGLE(surface_mass_balance_elements)
+    (const double *const p_Yke, const double *const p_Ykg,  const double *const p_Ykc,
+     const double* const T, const double* const P, const double* const Bg,
+     double* const Bc, double* const hw, double* const p_Bk, double *const p_Xs)
+{
+    return guard("mpp_surface_mass_balance_elements", -1, [=] {
+        return p_mix->surfaceMassBalanceElements(
+            p_Yke, p_Ykg, *T, *P, *Bg, *Bc, *hw, p_Bk, p_Xs, p_Ykc) ? 1 : 0;
+    });
+}
+
+//==============================================================================
 void NAME_MANGLE(get_composition)
     (F_STRING mixture, double* const p_Yk, F_STRLEN mixture_length)
 {

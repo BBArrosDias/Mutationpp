@@ -901,12 +901,63 @@ public:
      * @param p_Xs (optional) On return, vector of species mole fractions at
      * the surface.
      * @param p_Ykc (optional) Element mass fractions of the condensed phase.
-     * If not value is passed, a carbon surface is assumed.
+     * If not value is passed, a carbon surface is assumed.  An
+     * InvalidInputError is thrown if the mixture then has no carbon.
      */
     void surfaceMassBalance(
         const double *const p_Yke, const double *const p_Ykg,
         const double T, const double P, const double Bg, double &Bc, double &hw,
         double *const p_Xs = nullptr, const double *const p_Ykc = nullptr);
+
+    /**
+     * Solves the same surface mass balance and also gives the part of each
+     * element in the char mass blowing rate, for a condensed phase of one or
+     * more elements.  With the wall gas in equilibrium with the condensed
+     * phase, each element \f$k\f$ keeps its balance over the gas,
+     * \f[ y_{e,k} + B'_g y_{g,k} + B'_k = (1 + B'_g + B'_c) y_{w,k}, \f]
+     * and only the elements of the condensed phase leave the surface, so that
+     * their \f$B'_k\f$ sum to \f$B'_c\f$.  The elements need not leave in
+     * the ratio they have in the condensed phase.  The sum of these balances
+     * is the expression of surfaceMassBalance() for \f$B'_c\f$, which is
+     * returned here without the lower limit of 1e-15.
+     *
+     * The three compositions are scaled to a sum of one.  An
+     * InvalidInputError is thrown for a mass fraction that is negative or not
+     * finite, a composition without a positive value, a pyrolysis rate that
+     * is negative or not finite, and a gas without any element that the
+     * condensed phase does not have.
+     *
+     * @param p_Yke Element mass fractions of the boundary layer edge gas.
+     * @param p_Ykg Element mass fractions of the pyrolysis gas, used only if
+     * Bg is positive.
+     * @param T Temperature at the surface in K.
+     * @param P Pressure at the surface in Pa.
+     * @param Bg Non-dimensional pyrolysis gas mass blowing rate.
+     * @param Bc On return, non-dimensional char gas mass blowing rate.
+     * @param hw On return, enthalpy of the mixed gas at the surface in J/kg.
+     * @param p_Bk On return, the part of each element in Bc, one value per
+     * element of the mixture.  The values of elements that the condensed
+     * phase does not have are zero unless the surface takes such an element
+     * from the gas, as when an oxide forms.  Bc is then not the mass that the
+     * surface loses.
+     * @param p_Xs (optional) On return, vector of species mole fractions at
+     * the surface.
+     * @param p_Ykc (optional) Element mass fractions of the condensed phase.
+     * If no value is passed, a carbon surface is assumed.
+     *
+     * @return True if the condensed species at the wall can take up the
+     * condensed phase in any amount: the gas at the wall and Bc are then the
+     * same for every larger amount put into the equilibrium.  False if an
+     * element of the condensed phase is used up, if no condensed species is
+     * left, or if taking up more of it would use up a condensed species at
+     * the wall: Bc then depends on the amount put into the equilibrium (100
+     * times the edge gas) and is not a property of the state.
+     */
+    bool surfaceMassBalanceElements(
+        const double *const p_Yke, const double *const p_Ykg,
+        const double T, const double P, const double Bg, double &Bc, double &hw,
+        double *const p_Bk, double *const p_Xs = nullptr,
+        const double *const p_Ykc = nullptr);
     
 private:
 

@@ -524,6 +524,20 @@ void NAME_MANGLE(surface_mass_balance_general)
      const double* const T, const double* const P, const double* const Bg,
      double* const Bc, double* const hw, double *const p_Xs);
 
+/**
+ * Solves the surface mass balance at a general ablating surface and gives in
+ * p_Bk the part of each element of the mixture in Bc.  The parts of the
+ * elements of the condensed phase sum to Bc, which is not limited to 1e-15
+ * from below here.  Returns 1 if the condensed species at the wall can take
+ * up the condensed phase in any amount, 0 if not, as when one of its elements
+ * is used up (Bc then depends on the amount of condensed phase assumed), and
+ * -1 after an error if errors are returned.
+ */
+int NAME_MANGLE(surface_mass_balance_elements)
+    (const double *const p_Yke, const double *const p_Ykg, const double *const p_Ykc,
+     const double* const T, const double* const P, const double* const Bg,
+     double* const Bc, double* const hw, double* const p_Bk, double *const p_Xs);
+
 
 /**
  * Gets the composition for components of the mixture

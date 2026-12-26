@@ -1,0 +1,15 @@
+<!-- Test data: air over graphite, for the equilibrium surface mass balance -->
+<mixture thermo_db="NASA-9" state_model="ChemNonEq1T">
+
+    <species>
+        N2 O2 NO N O CO CO2 C C2 C3 CN C(gr)
+    </species>
+
+    <!-- Mole fractions -->
+    <element_compositions default="air">
+        <composition name="air"> N:0.79, O:0.21 </composition>
+        <composition name="carbon"> C:1.0 </composition>
+        <composition name="monoxide"> C:0.5, O:0.5 </composition>
+    </element_compositions>
+
+</mixture>

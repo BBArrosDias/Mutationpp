@@ -1132,6 +1132,11 @@ void Thermodynamics::surfaceMassBalance(
             default_Ykc[i] = 0.0;
         }    
         int ic = elementIndex("C");
+        if (ic < 0)
+            throw InvalidInputError("condensed phase", "carbon")
+                << "Without a composition of the condensed phase the surface "
+                << "mass balance takes a carbon surface, and this mixture "
+                << "has no carbon.";
         default_Ykc[ic] = 1.0;
         p_Ykc_to_use = default_Ykc.data();
     }
@@ -1201,6 +1206,145 @@ void Thermodynamics::surfaceMassBalance(
     for (int i = 0; i < ng; ++i)
         hw += p_X[i] * p_h[i];
     hw *= RU * T / mwg;
+}
+
+//==============================================================================
+
+namespace {
+
+// Copies n element mass fractions, scaled to a sum of one.  Each must be
+// finite and not negative and at least one must be positive.
+void scaledMassFractions(
+    const char* const name, const double* const p_in, const int n,
+    double* const p_out)
+{
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(p_in[i]) || p_in[i] < 0.0)
+            throw InvalidInputError(name, p_in[i])
+                << "Element mass fractions must be finite and not negative.";
+        sum += p_in[i];
+    }
+    if (!(sum > 0.0) || !std::isfinite(sum))
+        throw InvalidInputError(name, sum)
+            << "At least one element mass fraction must be positive.";
+    for (int i = 0; i < n; ++i)
+        p_out[i] = p_in[i]/sum;
+}
+
+} // namespace
+
+//==============================================================================
+
+bool Thermodynamics::surfaceMassBalanceElements(
+    const double *const p_Yke, const double *const p_Ykg,
+    const double T, const double P, const double Bg, double &Bc, double &hw,
+    double *const p_Bk, double *const p_Xs, const double *const p_Ykc)
+{
+    const int ne = nElements();
+    const int ng = nGas();
+    const int ns = nSpecies();
+
+    if (!std::isfinite(Bg) || Bg < 0.0)
+        throw InvalidInputError("Bg", Bg)
+            << "The pyrolysis gas blowing rate must be finite and not "
+            << "negative.";
+
+    // The balance of each element needs mass fractions that sum to one.  The
+    // pyrolysis gas only counts when some of it is blown.
+    std::vector<double> Ye(ne), Yg(ne, 0.0), Yc(ne, 0.0);
+    scaledMassFractions("edge gas", p_Yke, ne, Ye.data());
+    if (Bg > 0.0)
+        scaledMassFractions("pyrolysis gas", p_Ykg, ne, Yg.data());
+    if (p_Ykc != nullptr)
+        scaledMassFractions("condensed phase", p_Ykc, ne, Yc.data());
+    else {
+        const int ic = elementIndex("C");
+        if (ic < 0)
+            throw InvalidInputError("condensed phase", "carbon")
+                << "Without a composition of the condensed phase the surface "
+                << "mass balance takes a carbon surface, and this mixture "
+                << "has no carbon.";
+        Yc[ic] = 1.0;
+    }
+
+    // The elements of the condensed phase, as surfaceMassBalance() takes them
+    std::vector<int> condensed;
+    double other = 0.0;
+    for (int i = 0; i < ne; ++i) {
+        if (std::abs(Yc[i]) > 1.0e-16)
+            condensed.push_back(i);
+        else
+            other += Ye[i] + Bg*Yg[i];
+    }
+
+    // With no other element in the gas the wall gas holds nothing else either
+    // and the sum of the balances below says 0 = 0.
+    if (!(other > 0.0))
+        throw InvalidInputError("edge gas", "elements of the condensed phase only")
+            << "The surface mass balance needs an element in the gas that "
+            << "the condensed phase does not have.";
+
+    // Equilibrium at the wall, the mixture enthalpy and the limited rate
+    std::vector<double> X(p_Xs == nullptr ? ns : 0);
+    double* const p_X = (p_Xs != nullptr ? p_Xs : X.data());
+    surfaceMassBalance(Ye.data(), Yg.data(), T, P, Bg, Bc, hw, p_X, Yc.data());
+
+    // Element mass fractions of the gas at the wall
+    double mwg = 0.0;
+    std::vector<double> Yw(ne, 0.0);
+    for (int j = 0; j < ng; ++j) {
+        mwg += speciesMw(j) * p_X[j];
+        for (int i = 0; i < ne; ++i)
+            Yw[i] += elementMatrix()(j,i) * p_X[j];
+    }
+    for (int i = 0; i < ne; ++i)
+        Yw[i] *= atomicMass(i) / mwg;
+
+    // Each element k keeps its balance over the gas at the wall,
+    //   Ye_k + Bg Yg_k + Bc_k = (1 + Bg + Bc) Yw_k,
+    // and only the elements of the condensed phase leave the surface, so
+    // their Bc_k sum to Bc.  The sum of those balances gives Bc, the same
+    // expression as in surfaceMassBalance() but not limited from below.
+    double sum_Ye = 0.0;
+    double sum_Yg = 0.0;
+    double sum_Yw = 0.0;
+    for (std::size_t i = 0; i < condensed.size(); ++i) {
+        sum_Ye += Ye[condensed[i]];
+        sum_Yg += Yg[condensed[i]];
+        sum_Yw += Yw[condensed[i]];
+    }
+    Bc = (Bg*(sum_Yg - sum_Yw) + sum_Ye - sum_Yw)/(sum_Yw - 1.0);
+    for (int i = 0; i < ne; ++i)
+        p_Bk[i] = (1.0 + Bg + Bc)*Yw[i] - Ye[i] - Bg*Yg[i];
+
+    // The gas at the wall stays the same for every larger amount of condensed
+    // phase put into the equilibrium exactly when more of it can go into the
+    // condensed species that are present without taking any of them away,
+    // that is when its composition is a sum of theirs with coefficients that
+    // are not negative.  Otherwise an element of it has to go into the gas
+    // and Bc grows with the amount.  The coefficients are those of the least
+    // squares solution, the only ones unless condensed species that are
+    // combinations of one another are present together.
+    std::vector<int> present;
+    for (int j = ng; j < ns; ++j)
+        if (p_X[j] > 0.0)
+            present.push_back(j);
+    if (present.empty())
+        return false;
+
+    MatrixXd A(ne, present.size());
+    VectorXd c(ne);
+    for (int i = 0; i < ne; ++i) {
+        c(i) = Yc[i] / atomicMass(i);
+        for (std::size_t m = 0; m < present.size(); ++m)
+            A(i,m) = elementMatrix()(present[m],i);
+    }
+    const double tolerance = 1.0e-10;
+    const VectorXd x = A.colPivHouseholderQr().solve(c);
+    if ((A*x - c).norm() > tolerance*c.norm())
+        return false;
+    return x.minCoeff() >= -tolerance*x.cwiseAbs().maxCoeff();
 }
 
 //==============================================================================

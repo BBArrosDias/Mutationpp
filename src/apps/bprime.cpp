@@ -73,6 +73,7 @@ typedef struct Options {
 
     bool pyrolysis_exist = false;
     bool condensed_phase_exist = false;
+    bool element_shares = false;
 } Options;
 
 // Checks if an option is present
@@ -125,6 +126,14 @@ void printHelpMessage(const char* const name) {
          << endl;
     cout << tab
          << "-cp                 condensed phase composition name (default = carbon)"
+         << endl;
+    cout << tab
+         << "-es                 also prints the part of each element in B'c "
+            "and whether B'c"
+         << endl;
+    cout << tab
+         << "                    is free of the amount of condensed phase "
+            "assumed (1) or not (0)"
          << endl;
 
     cout << endl;
@@ -258,6 +267,8 @@ Options parseOptions(int argc, char** argv) {
         opts.condensed_phase_exist = true;
     }
 
+    opts.element_shares = optionExists(argc, argv, "-es");
+
 
     return opts;
 }
@@ -293,23 +304,38 @@ int main(int argc, char* argv[]) {
         mix.getComposition(opts.pyrolysis_composition, Ykg.data(),
                            Composition::MASS);
 
-    if (opts.condensed_phase_exist)
+    // Without a composition the library takes a carbon surface
+    const double* p_Ykc = nullptr;
+    if (opts.condensed_phase_exist) {
         mix.getComposition(opts.condensed_phase_composition, Ykc.data(), Composition::MASS);
-    else {
-        int ic = mix.elementIndex("C");
-        Ykc[ic] = 1.0;
+        p_Ykc = Ykc.data();
     }
 
     cout << setw(10) << "\"Tw[K]\"" << setw(15) << "\"B'c\"" << setw(15)
          << "\"hw[MJ/kg]\"";
+    if (opts.element_shares) {
+        for (int i = 0; i < ne; ++i)
+            cout << setw(15) << "\"B'c_" + mix.elementName(i) + "\"";
+        cout << setw(12) << "\"supplied\"";
+    }
     for (int i = 0; i < ns; ++i)
         cout << setw(25) << "\"" + mix.speciesName(i) + "\"";
     cout << endl;
 
+    std::vector<double> Bk(ne, 0);
     for (double T = T1; T < T2 + 1.0e-6; T += dt) {
-        mix.surfaceMassBalance(Yke.data(), Ykg.data(), T, P, Bg, Bc, hw,
-                               Xw.data(), Ykc.data());
-        cout << setw(10) << T << setw(15) << Bc << setw(15) << hw / 1.0e6;
+        if (opts.element_shares) {
+            const bool supplied = mix.surfaceMassBalanceElements(
+                Yke.data(), Ykg.data(), T, P, Bg, Bc, hw, Bk.data(), Xw.data(),
+                p_Ykc);
+            cout << setw(10) << T << setw(15) << Bc << setw(15) << hw / 1.0e6;
+            for (int i = 0; i < ne; ++i) cout << setw(15) << Bk[i];
+            cout << setw(12) << (supplied ? 1 : 0);
+        } else {
+            mix.surfaceMassBalance(Yke.data(), Ykg.data(), T, P, Bg, Bc, hw,
+                                   Xw.data(), p_Ykc);
+            cout << setw(10) << T << setw(15) << Bc << setw(15) << hw / 1.0e6;
+        }
         for (int i = 0; i < ns; ++i) cout << setw(25) << Xw[i];
         cout << endl;
     }

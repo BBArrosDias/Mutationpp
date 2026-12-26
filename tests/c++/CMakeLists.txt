@@ -44,3 +44,23 @@ add_test(
     NAME bugfix_120
     COMMAND mppequil -T 300 -P 101325 -s 15,16 --species-list "O O2"
 )
+
+# Without -cp the surface is carbon, which air_11 does not have.
+add_test(
+    NAME bprime_needs_carbon
+    COMMAND bprime -T 2000 -P 101325 -bl air -m air_11
+)
+set_tests_properties(bprime_needs_carbon PROPERTIES
+    PASS_REGULAR_EXPRESSION "this mixture has no carbon")
+
+# B'c, the wall enthalpy, the parts of Mg, N and Na, and the supply flag for
+# sodium and magnesium under nitrogen at 700 K and 1000 Pa.
+add_test(
+    NAME bprime_element_parts
+    COMMAND bprime -T 700 -P 1000 -bl nitrogen -cp alloy -es
+            -m sodium_magnesium_NASA9_equil
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+)
+set_tests_properties(bprime_element_parts PROPERTIES
+    PASS_REGULAR_EXPRESSION
+    "700 +0\\.195209 +29\\.5591 +0\\.00200569 +[-+0-9.e]+ +0\\.193203 +1 ")

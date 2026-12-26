@@ -279,7 +279,8 @@ if (ENABLE_TESTING OR ENABLE_COVERAGE)
                 "before_initialize|mpp_nspecies was called before mpp_initialize"
                 "no_wall|The mixture has no gsi_mechanism"
                 "species_index|species index = 99"
-                "bad_state|Invalid partial density")
+                "bad_state|Invalid partial density"
+                "no_carbon|this mixture has no carbon")
             string(REPLACE "|" ";" stop "${stop}")
             list(GET stop 0 stop_case)
             list(GET stop 1 stop_message)
@@ -291,6 +292,14 @@ if (ENABLE_TESTING OR ENABLE_COVERAGE)
                 PASS_REGULAR_EXPRESSION "${stop_message}"
                 FAIL_REGULAR_EXPRESSION "NOT STOPPED")
         endforeach()
+        # Its mixtures are test data.
+        add_executable(test_surface_elements tests/fortran/test_surface_elements.f90)
+        target_link_libraries(test_surface_elements PRIVATE mutation++_fortran)
+        target_include_directories(test_surface_elements PRIVATE
+            $<TARGET_PROPERTY:mutation++_fortran,Fortran_MODULE_DIRECTORY>)
+        add_test(NAME fortran_surface_elements COMMAND test_surface_elements
+            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/c++/data)
+        set_tests_properties(fortran_surface_elements PROPERTIES LABELS "fortran;equilibrium")
     endif()
     add_subdirectory(examples)
 endif()

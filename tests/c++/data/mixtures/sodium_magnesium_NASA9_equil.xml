@@ -1,0 +1,15 @@
+<!-- Test data: nitrogen atoms over sodium and magnesium, for the equilibrium
+     surface mass balance of a condensed phase of two elements -->
+<mixture thermo_db="NASA-9" state_model="ChemNonEq1T">
+
+    <species>
+        N Na Mg Na(cr) Na(L) Mg(cr) Mg(L)
+    </species>
+
+    <!-- Mole fractions -->
+    <element_compositions default="nitrogen">
+        <composition name="nitrogen"> N:1.0 </composition>
+        <composition name="alloy"> Na:0.5, Mg:0.5 </composition>
+    </element_compositions>
+
+</mixture>
