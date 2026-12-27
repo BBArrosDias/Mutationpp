@@ -88,13 +88,29 @@ public:
     void addReaction(
         const size_t rxn, const std::vector<std::pair<int, double> > effs)
     {
+        addReaction(rxn, effs, m_ns);
+    }
+
+    /**
+     * Adds a new thirdbody reaction for a species list in which the first ng
+     * species are gas.  Liquid and solid species are not collision partners:
+     * they count only with an efficiency given by the reaction.  Use
+     * multiplyThirdbodies() with the same ng.
+     */
+    void addReaction(
+        const size_t rxn, const std::vector<std::pair<int, double> > effs,
+        const size_t ng)
+    {
         std::vector<std::pair<int, double> > partial_effs;
         std::vector<std::pair<int, double> >::const_iterator iter;
         
         for (iter = effs.begin(); iter != effs.end(); ++iter) {
-            if (iter->second != 1.0)
+            // The sum over the gas species counts each of them once
+            const double counted =
+                (static_cast<size_t>(iter->first) < ng ? 1.0 : 0.0);
+            if (iter->second != counted)
                 partial_effs.push_back(
-                    std::make_pair(iter->first, iter->second - 1.0));
+                    std::make_pair(iter->first, iter->second - counted));
         }
         
         m_effs.push_back(PartialThirdbodyEffs(rxn, partial_effs));
@@ -107,7 +123,16 @@ public:
      */
     void multiplyThirdbodies(const double* const p_s, double* const p_r) const
     {
-        double sum = std::accumulate(p_s+m_offset, p_s+m_ns, 0.0);
+        multiplyThirdbodies(p_s, p_r, m_ns);
+    }
+
+    /**
+     * The same with the sum taken over the first ng species, the gas.
+     */
+    void multiplyThirdbodies(
+        const double* const p_s, double* const p_r, const size_t ng) const
+    {
+        double sum = std::accumulate(p_s+m_offset, p_s+ng, 0.0);
         
         std::vector<PartialThirdbodyEffs>::const_iterator iter = m_effs.begin();
         for ( ; iter != m_effs.end(); ++iter)
