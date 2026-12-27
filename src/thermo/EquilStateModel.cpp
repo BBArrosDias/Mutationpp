@@ -204,13 +204,8 @@ public:
 		const int ns = m_thermo.nSpecies();
         m_thermo.speciesHOverRT(mp_work);
 
-        const int ng = m_thermo.nGas();
-        for(int i = 0; i < ng; ++i)
+        for(int i = 0; i < ns; ++i)
             p_e[i] = (mp_work[i]  - 1.0)*m_T*RU/m_thermo.speciesMw(i);
-
-        // Liquid and solid species: the energy is the enthalpy
-        for(int i = ng; i < ns; ++i)
-            p_e[i] = mp_work[i]*m_T*RU/m_thermo.speciesMw(i);
     }
 
     void getEnthalpiesMass(double* const p_h)
@@ -236,13 +231,8 @@ public:
         const int ns = m_thermo.nSpecies();
         m_thermo.speciesCpOverR(m_T, mp_work);
 
-        const int ng = m_thermo.nGas();
-        for(int i = 0; i < ng; ++i)
+        for(int i = 0; i < ns; ++i)
             p_Cv[i] = (mp_work[i]-1.0)*RU/m_thermo.speciesMw(i);
-
-        // Liquid and solid species have a single heat capacity
-        for(int i = ng; i < ns; ++i)
-            p_Cv[i] = mp_work[i]*RU/m_thermo.speciesMw(i);
     }
 
 

@@ -107,18 +107,13 @@ public:
         // is implemented
         if (!(conc > 0.) || !std::isfinite(conc))
             reject("Empty or nonfinite composition");
-
-        // Liquid and solid species carry no pressure
-        double gas = 0.0;
-        for (int i = 0; i < m_thermo.nGas(); ++i)
-            gas += concentrations[i];
         double trialP;
         switch (vars) {
         case 0:
             if (!std::isfinite(p_energy[0]))
                 reject("Invalid energy");
             if (!getTFromRhoE(Cp(m_thermo), H(m_thermo), p_energy[0], trialT,
-                    mp_work, -gas, 1.e-12, 1.e-12, 100, concentrations, &residual)) {
+                    mp_work, -conc, 1.e-12, 1.e-12, 100, concentrations, &residual)) {
                 // Only clip when the solver evaluated the lower bound and
                 // found a finite excess of internal energy there.
                 if (trialT != 50. || !std::isfinite(residual) || residual <= 0.)
@@ -132,12 +127,12 @@ public:
                     m_warnedAboutFloor = true;
                 }
             }
-            trialP = RU * trialT * gas;
+            trialP = RU * trialT * conc;
             break;
 
         case 1:
             trialT = p_energy[0];
-            trialP = RU * trialT * gas;
+            trialP = RU * trialT * conc;
             break;
 
         case 2:
@@ -183,13 +178,8 @@ public:
 		const int ns = m_thermo.nSpecies();
         m_thermo.speciesHOverRT(mp_work);
 
-        const int ng = m_thermo.nGas();
-        for(int i = 0; i < ng; ++i)
+        for(int i = 0; i < ns; ++i)
             p_e[i] = (mp_work[i]  - 1.0)*m_T*RU/m_thermo.speciesMw(i);
-
-        // Liquid and solid species: the energy is the enthalpy
-        for(int i = ng; i < ns; ++i)
-            p_e[i] = mp_work[i]*m_T*RU/m_thermo.speciesMw(i);
     }
 
     void getEnthalpiesMass(double* const p_h) 
@@ -215,13 +205,8 @@ public:
         const int ns = m_thermo.nSpecies();
         m_thermo.speciesCpOverR(m_T, mp_work);
 
-        const int ng = m_thermo.nGas();
-        for(int i = 0; i < ng; ++i)
+        for(int i = 0; i < ns; ++i)
             p_Cv[i] = (mp_work[i]-1.0)*RU/m_thermo.speciesMw(i);
-
-        // Liquid and solid species have a single heat capacity
-        for(int i = ng; i < ns; ++i)
-            p_Cv[i] = mp_work[i]*RU/m_thermo.speciesMw(i);
     }
 
 private:

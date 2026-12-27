@@ -571,37 +571,31 @@ public:
     double numberDensity(const double T, const double P) const;
     
     /**
-     * Returns the current number density of the mixture. Liquid and solid
-     * species are not counted.
+     * Returns the current number density of the mixture.
      */
     double numberDensity() const;
     
     /**
      * Returns the pressure of the mixture in Pa given the mixture temperature 
-     * and density and species mass fractions. The density is that of the gas
-     * alone. The mass fractions may include liquid and solid species, which
-     * carry no pressure.
+     * and density and species mass fractions.
      */
     double pressure(
         const double T, const double rho, const double *const Y) const;
     
     /**
      * Returns the density of the mixture in kg/m^3 given the mixture 
-     * temperature and pressure and species mole fractions. This is the mass
-     * of the gas species in a unit volume. The mole fractions may include
-     * liquid and solid species, whose mass is not counted.
+     * temperature and pressure and species mole fractions.
      */
     double density(
         const double T, const double P, const double *const X) const;
         
     /**
-     * Returns the current mixture density in kg/m^3. This is the mass of the
-     * gas species in a unit volume. Liquid and solid species are not counted.
+     * Returns the current mixture density in kg/m^3.
      */
     double density() const;
 
     /**
-     * Returns the current densities of the gas species. Their sum is density().
+     * Returns the current species densities.
      */
     void densities(double* const p_rho) const;
 
@@ -819,19 +813,17 @@ public:
     }
 
     /**
-     * Returns the mixture energy in J/mol. Liquid and solid species are
-     * included, with an energy equal to their enthalpy.
+     * Returns the mixture energy in J/mol.
      */
     double mixtureEnergyMole() const {
-        return mixtureHMole() - pressureVolumeMass() * mixtureMw();
+        return mixtureHMole() - P() / density() * mixtureMw();
     }
     
     /**
-     * Returns the mixture energy in J/kg. Liquid and solid species are
-     * included, with an energy equal to their enthalpy.
+     * Returns the mixture energy in J/kg.
      */
     double mixtureEnergyMass() const {
-        return mixtureHMass() - pressureVolumeMass();
+        return mixtureHMass() - P() / density();
     }
     
     /**
@@ -995,18 +987,6 @@ private:
 
     void sumSpeciesMass(
         const double* const p_s, double* const p_e, const int size) const;
-
-    /**
-     * Returns the moles of gas in a mole of mixture. This is one unless liquid
-     * or solid species are present, which carry no pressure.
-     */
-    double gasMoleFraction() const;
-
-    /**
-     * Returns the pressure times the volume of the gas in J per kg of mixture,
-     * which is the difference between the enthalpy and the energy.
-     */
-    double pressureVolumeMass() const;
     
     /**
      * Loads the elements and species given by the species names vector from the
