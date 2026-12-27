@@ -110,10 +110,9 @@ void JacobianManager::addReactionStoich(
     const Reaction& reaction)
 {
     if (reaction.isThirdbody()) {
-        // Thirdbody reactions.  Liquid and solid species are not collision
-        // partners unless the reaction gives them an efficiency.
+        // Thirdbody reactions        
         for (int i = 0; i < m_thermo.nSpecies(); ++i)
-            mp_work[i] = (i < m_thermo.nGas() ? 1.0 : 0.0);
+            mp_work[i] = 1.0;
         if (m_thermo.hasElectrons())
             mp_work[0] = 0.0;
         

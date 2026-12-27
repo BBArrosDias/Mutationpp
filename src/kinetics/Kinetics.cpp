@@ -44,27 +44,6 @@ using Mutation::Thermodynamics::Thermodynamics;
 
 //==============================================================================
 
-/**
- * Returns the moles per cubic metre that one unit of mole fraction stands
- * for.  The number density is that of the gas, which carries the pressure,
- * while the mole fractions also count liquid and solid species.  With such
- * species in the list the number density is therefore divided by the gas
- * share of the mole fractions.
- */
-static double molesPerVolume(const Thermodynamics& thermo)
-{
-    const double gas_moles = thermo.numberDensity() / NA;
-    if (thermo.nGas() == thermo.nSpecies())
-        return gas_moles;
-
-    double gas = 0.0;
-    for (int i = 0; i < thermo.nGas(); ++i)
-        gas += thermo.X()[i];
-    return (gas > 0.0 ? gas_moles / gas : 0.0);
-}
-
-//==============================================================================
-
 Kinetics::Kinetics(
     const Thermodynamics& thermo, string mechanism)
     : m_name("unnamed"),
@@ -154,8 +133,7 @@ void Kinetics::addReaction(const Reaction& reaction)
     
     // Add thirdbodies if necessary
     if (reaction.isThirdbody())
-        m_thirdbodies.addReaction(
-            nReactions()-1, reaction.efficiencies(), m_thermo.nGas());
+        m_thirdbodies.addReaction(nReactions()-1, reaction.efficiencies());
     
     // Add the reaction to the jacobian managaer
     m_jacobian.addReaction(reaction);
@@ -272,7 +250,7 @@ void Kinetics::forwardRatesOfProgress(double* const p_ropf)
 {
     // Compute species concentrations (mol/m^3)
     ArrayXd conc =
-        molesPerVolume(m_thermo) *
+        (m_thermo.numberDensity() / NA) *
         Map<const ArrayXd>(m_thermo.X(), m_thermo.nSpecies());
 
     forwardRatesOfProgress(conc.data(), p_ropf);
@@ -285,7 +263,7 @@ void Kinetics::forwardRatesOfProgress(
 {
     forwardRateCoefficients(p_ropf);
     m_reactants.multReactions(p_conc, p_ropf);
-    m_thirdbodies.multiplyThirdbodies(p_conc, p_ropf, m_thermo.nGas());
+    m_thirdbodies.multiplyThirdbodies(p_conc, p_ropf);
 }
 
 //==============================================================================
@@ -294,7 +272,7 @@ void Kinetics::backwardRatesOfProgress(double* const p_ropb)
 {
     // Compute species concentrations (mol/m^3)
     ArrayXd conc =
-        molesPerVolume(m_thermo) *
+        (m_thermo.numberDensity() / NA) *
         Map<const ArrayXd>(m_thermo.X(), m_thermo.nSpecies());
 
     backwardRatesOfProgress(conc.data(), p_ropb);
@@ -307,7 +285,7 @@ void Kinetics::backwardRatesOfProgress(
 {
     backwardRateCoefficients(p_ropb);
     m_rev_prods.multReactions(p_conc, p_ropb);
-    m_thirdbodies.multiplyThirdbodies(p_conc, p_ropb, m_thermo.nGas());
+    m_thirdbodies.multiplyThirdbodies(p_conc, p_ropb);
 }
 
 /*
@@ -333,7 +311,7 @@ void Kinetics::netRatesOfProgress(double* const p_rop)
 {
     // Compute species concentrations (mol/m^3)
     ArrayXd conc =
-        molesPerVolume(m_thermo) *
+        (m_thermo.numberDensity() / NA) *
         Map<const ArrayXd>(m_thermo.X(), m_thermo.nSpecies());
     
     netRatesOfProgress(conc.data(), p_rop);
@@ -380,7 +358,7 @@ void Kinetics::netProductionRates(double* const p_wdot)
 
     // Compute species concentrations (mol/m^3)
     Map<ArrayXd>(p_wdot, m_thermo.nSpecies()) =
-        molesPerVolume(m_thermo) *
+        (m_thermo.numberDensity() / NA) *
         Map<const ArrayXd>(m_thermo.X(), m_thermo.nSpecies());
 
     netRatesOfProgress(p_wdot, mp_rop);
@@ -411,7 +389,7 @@ void Kinetics::jacobianRho(double* const p_jac)
 
     // Compute species concentrations (mol/m^3)
     Map<ArrayXd>(mp_rop, m_thermo.nSpecies()) =
-        molesPerVolume(m_thermo) *
+        (m_thermo.numberDensity() / NA) *
         Map<const ArrayXd>(m_thermo.X(), m_thermo.nSpecies());
     
     // Compute the Jacobian matrix
