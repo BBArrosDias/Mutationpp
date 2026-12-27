@@ -98,6 +98,14 @@ public:
      * and finite, or an energy density that is not finite, is refused.  If no
      * temperature gives the density and energy, the state before the call is
      * kept.  Both cases throw an Error.
+     *
+     * If the species list holds liquid or solid species, set 0 takes the mass
+     * and the energy of all species in a unit volume, which is the volume of
+     * the gas.  A liquid or solid may then be present next to its vapour, and
+     * the pressure is that of the gas.  density() returns the mass of the gas
+     * alone, which is smaller than the given density if liquid or solid is
+     * present.  An energy inside the step that the energy makes where one
+     * liquid or solid replaces another (melting) has no temperature.
      */
     virtual void setState(
         const double* const p_mass, const double* const p_energy,
@@ -128,16 +136,24 @@ public:
                 const double P_old = m_P;
                 std::copy(mp_X, mp_X+ns, mp_work);
 
+                // The Newton iteration and the search after it take every
+                // species for gas.  A list with liquid or solid species has a
+                // search of its own.
+                const bool all_gas = (m_thermo.nGas() == ns);
+
                 bool found = false;
                 try {
-                    found = newtonDensityEnergy(rho, rhoe);
+                    if (all_gas)
+                        found = newtonDensityEnergy(rho, rhoe);
                 } catch (const Error&) {
                     // A step left the range of the equilibrium solver
                 }
 
                 if (!found) {
                     try {
-                        found = bracketDensityEnergy(rho, rhoe, T_old, mp_work);
+                        found = (all_gas ?
+                            bracketDensityEnergy(rho, rhoe, T_old, mp_work) :
+                            searchDensityEnergyAllSpecies(rho, rhoe, T_old));
                     } catch (const Error&) {
                         // Reported below
                     }
@@ -149,8 +165,14 @@ public:
                     details << std::setprecision(17)
                             << "No equilibrium temperature from " << EQUIL_T_MIN
                             << " K to " << EQUIL_T_MAX << " K gives this density "
-                            << "and energy.  The state before the call is kept."
-                            << "\ndensity [kg/m^3] = " << rho
+                            << "and energy.  The state before the call is kept.";
+                    if (!all_gas)
+                        details
+                            << "\nThe species list holds liquid or solid "
+                            << "species: the density is the mass of all species "
+                            << "per volume, and an energy inside the step at a "
+                            << "change of phase has no temperature.";
+                    details << "\ndensity [kg/m^3] = " << rho
                             << ", energy [J/m^3] = " << rhoe
                             << ", T_kept [K] = " << T_old
                             << ", P_kept [Pa] = " << P_old;
@@ -474,6 +496,177 @@ private:
     }
 
     /**
+     * Sets the equilibrium state that a species list with liquid or solid
+     * species has at temperature T, for the mass rho of all species in a unit
+     * volume, and computes its energy mismatch f1, where rhoe is the energy of
+     * all species in that volume.  The state is the equilibrium at given
+     * temperature and density, in which a liquid or solid may be present next
+     * to its vapour.  It has the density rho by construction, and its pressure
+     * is that of the gas.  scale is the size of the terms that f1 is the
+     * difference of.
+     *
+     * @return false if there is no equilibrium at this temperature and
+     * density; the state and the three results are then left as they were
+     */
+    bool energyMismatchAllSpecies(
+        const double T, const double rho, const double rhoe, double& f1,
+        double& scale)
+    {
+        const int ns = m_thermo.nSpecies();
+
+        // Publish the composition only after a successful solve
+        std::vector<double> trial(ns);
+        double P = 0.0;
+        if (m_thermo.equilibriumCompositionAtDensity(
+                T, rho, m_thermo.getDefaultComposition(), trial.data(),
+                P).first < 0)
+            return false;
+
+        m_thermo.speciesHOverRT(T, mp_h);
+        double h = 0.0;
+        double h_abs = 0.0;
+        double mw = 0.0;
+        for (int i = 0; i < ns; ++i) {
+            h += mp_h[i]*trial[i];
+            h_abs += std::abs(mp_h[i]*trial[i]);
+            mw += m_thermo.speciesMw(i)*trial[i];
+        }
+        h *= RU*T;
+
+        // The energy is the enthalpy less the pressure times the volume of
+        // the gas, which is the unit volume
+        const double f = rhoe - rho*h/mw + P;
+        if (!std::isfinite(f))
+            return false;
+
+        std::copy(trial.begin(), trial.end(), mp_X);
+        m_T = m_Te = m_Tr = m_Tv = m_Tel = T;
+        m_P = P;
+        f1 = f;
+        scale = std::abs(rhoe) + rho*h_abs*RU*T/mw + P;
+
+        return true;
+    }
+
+    /**
+     * Finds the temperature for a given density and energy density of a
+     * species list with liquid or solid species, where both count all
+     * species.  As in bracketDensityEnergy(), the search walks from T_start
+     * until it has one temperature that is too cold and one that is too hot,
+     * and narrows this interval by false position with the Illinois rule.
+     * Three things differ from a gas.
+     *
+     * There may be no equilibrium at a trial temperature, above all beyond
+     * the range of the data of a liquid or solid.  The walk then shortens its
+     * step, and the narrowing moves its trial towards the temperature that it
+     * evaluated last.
+     *
+     * Where one liquid or solid replaces another, the energy makes a step.
+     * The interval then closes to two neighbouring numbers on the step, and
+     * an energy inside the step is refused.
+     *
+     * The fits of the data of one species also meet with a step, which is
+     * near 1e-9 of the enthalpy and seldom above 1e-8.  Between two
+     * neighbouring numbers a mismatch below 1e-8 of the size of its terms is
+     * therefore accepted.
+     *
+     * @return false if no temperature from EQUIL_T_MIN to EQUIL_T_MAX is found
+     */
+    bool searchDensityEnergyAllSpecies(
+        const double rho, const double rhoe, const double T_start)
+    {
+        const double growth_max = 1.5;
+        const double growth_min = 1.0 + 1.0e-4;
+        const double step_tol = 1.0e-8;
+        const int max_iters = 200;
+
+        double scale;
+
+        // A positive mismatch means that the temperature is too low.  If
+        // there is no equilibrium at the first temperature, one near it is
+        // taken, on either side in turn.
+        double Ta = std::min(std::max(T_start, EQUIL_T_MIN), EQUIL_T_MAX);
+        double fa;
+        bool started = energyMismatchAllSpecies(Ta, rho, rhoe, fa, scale);
+        for (int i = 1; i <= 10 && !started; ++i) {
+            const double shift = std::pow(1.02, (i+1)/2);
+            Ta = std::min(std::max(
+                (i % 2 ? T_start*shift : T_start/shift), EQUIL_T_MIN),
+                EQUIL_T_MAX);
+            started = energyMismatchAllSpecies(Ta, rho, rhoe, fa, scale);
+        }
+        if (!started)
+            return false;
+        if (!mismatchTooLarge(fa, 0.0, rho, rhoe))
+            return true;
+
+        double growth = growth_max;
+        double Tb, fb;
+        for (int iter = 0; ; ++iter) {
+            if (iter == max_iters)
+                return false;
+            if ((fa > 0.0 && Ta >= EQUIL_T_MAX) || (fa < 0.0 && Ta <= EQUIL_T_MIN))
+                return false;
+
+            Tb = (fa > 0.0 ?
+                std::min(Ta*growth, EQUIL_T_MAX) : std::max(Ta/growth, EQUIL_T_MIN));
+            if (!energyMismatchAllSpecies(Tb, rho, rhoe, fb, scale)) {
+                // No equilibrium there: a shorter step from Ta
+                growth = std::sqrt(growth);
+                if (growth < growth_min)
+                    return false;
+                continue;
+            }
+            if (!mismatchTooLarge(fb, 0.0, rho, rhoe))
+                return true;
+            if ((fa > 0.0) != (fb > 0.0))
+                break;
+
+            Ta = Tb;
+            fa = fb;
+            growth = std::min(growth*growth, growth_max);
+        }
+
+        // The solution, or a step, is between Ta and Tb.  The mixture is at
+        // Tb, the temperature evaluated last.
+        for (int iter = 0; iter < max_iters; ++iter) {
+            const double T_low  = std::min(Ta, Tb);
+            const double T_high = std::max(Ta, Tb);
+
+            double Tc = Tb - fb*(Tb - Ta)/(fb - fa);
+            if (!(Tc > T_low && Tc < T_high))
+                Tc = 0.5*(Ta + Tb);
+            if (!(Tc > T_low && Tc < T_high)) {
+                // Neighbouring numbers
+                return std::abs(fb) <= step_tol*scale;
+            }
+
+            double fc;
+            for (int tries = 0;
+                 !energyMismatchAllSpecies(Tc, rho, rhoe, fc, scale); ++tries) {
+                // No equilibrium there: halfway towards Tb
+                Tc = 0.5*(Tc + Tb);
+                if (tries == 20 || !(Tc > T_low && Tc < T_high))
+                    return false;
+            }
+            if (!mismatchTooLarge(fc, 0.0, rho, rhoe))
+                return true;
+
+            // Illinois rule: an end that stays gets half its mismatch
+            if ((fc > 0.0) != (fb > 0.0)) {
+                Ta = Tb;
+                fa = fb;
+            } else {
+                fa *= 0.5;
+            }
+            Tb = Tc;
+            fb = fc;
+        }
+
+        return false;
+    }
+
+    /**
      * Returns to a state that was valid before.  The equilibrium solver is set
      * back as well, because derivatives are taken from its last solution.
      */
@@ -485,8 +678,26 @@ private:
             std::vector<double> elements(m_thermo.nElements());
             std::vector<double> trial(ns);
             m_thermo.convert<X_TO_XE>(p_X, elements.data());
-            m_thermo.equilSolver()->equilibrate(
-                T, P, elements.data(), trial.data());
+
+            // A liquid or solid next to its vapour is no answer at given
+            // pressure.  Such a state is solved again at the mass that all
+            // its species have in the volume of its gas.
+            double gas = 0.0, mass = 0.0;
+            for (int i = 0; i < ns; ++i) {
+                if (i < m_thermo.nGas())
+                    gas += p_X[i];
+                mass += m_thermo.speciesMw(i)*p_X[i];
+            }
+
+            if (m_thermo.nGas() < ns && gas > 0.0) {
+                double P_trial;
+                m_thermo.equilibriumCompositionAtDensity(
+                    T, P*mass/(RU*T*gas), elements.data(), trial.data(),
+                    P_trial);
+            } else {
+                m_thermo.equilSolver()->equilibrate(
+                    T, P, elements.data(), trial.data());
+            }
         } catch (const Error&) {
             // The state itself is restored in any case
         }
