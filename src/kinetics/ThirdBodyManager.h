@@ -76,7 +76,9 @@ class ThirdbodyManager
 public:
 
     /**
-     * Constructor
+     * Constructor.  The thirdbodies are the first ns species, electrons
+     * excepted: the gas species.  Liquid and solid species, which follow them,
+     * are no collision partners.
      */
     ThirdbodyManager(const size_t ns, const bool electrons)
         : m_ns(ns), m_offset(electrons ? 1 : 0)
@@ -92,7 +94,7 @@ public:
         std::vector<std::pair<int, double> >::const_iterator iter;
         
         for (iter = effs.begin(); iter != effs.end(); ++iter) {
-            if (iter->second != 1.0)
+            if (iter->second != 1.0 && size_t(iter->first) < m_ns)
                 partial_effs.push_back(
                     std::make_pair(iter->first, iter->second - 1.0));
         }

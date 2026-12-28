@@ -111,14 +111,16 @@ void JacobianManager::addReactionStoich(
 {
     if (reaction.isThirdbody()) {
         // Thirdbody reactions        
+        // Gas species are thirdbodies; liquid and solid species are not
         for (int i = 0; i < m_thermo.nSpecies(); ++i)
-            mp_work[i] = 1.0;
+            mp_work[i] = (i < m_thermo.nGas() ? 1.0 : 0.0);
         if (m_thermo.hasElectrons())
             mp_work[0] = 0.0;
         
         for (int i = 0; i < reaction.efficiencies().size(); ++i)
-            mp_work[reaction.efficiencies()[i].first] = 
-                reaction.efficiencies()[i].second;
+            if (reaction.efficiencies()[i].first < m_thermo.nGas())
+                mp_work[reaction.efficiencies()[i].first] = 
+                    reaction.efficiencies()[i].second;
         
         switch (type) {
             case STOICH_11:
