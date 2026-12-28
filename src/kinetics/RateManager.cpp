@@ -25,6 +25,7 @@
  * <http://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <iostream>
 #include <typeinfo>
 
@@ -114,8 +115,10 @@ SELECT_RATE_LAWS(EXCITATION_E,               ArrheniusTe,   ArrheniusTe)
 
 RateManager::RateManager(size_t ns, const std::vector<Reaction>& reactions)
     : m_ns(ns), m_nr(reactions.size()), mp_lnkf(NULL), mp_lnkb(NULL),
-      mp_gibbs(NULL)
+      mp_gibbs(NULL), m_up_to_date(false), mp_last_thermo(NULL)
 {
+    std::fill(m_last_T, m_last_T+5, 0.0);
+
     // Add all of the reactions' rate coefficients to the manager
     const size_t nr = reactions.size();
     for (size_t i = 0; i < m_nr; ++i)
@@ -222,6 +225,25 @@ void RateManager::addRate(const size_t rxn, const Reaction& reaction)
 
 void RateManager::update(const Thermodynamics::Thermodynamics& thermo)
 {
+    // For one thermodynamic object the rate coefficients and the equilibrium
+    // constants depend on the temperatures of the state only.  When the object
+    // is the one of the last completed update and its temperatures are the
+    // same numbers, the stored coefficients are the result.  The comparison is
+    // exact, and a temperature that is not a number is never equal to itself,
+    // so such a state is always evaluated.
+    const Thermodynamics::StateModel* const p_state = thermo.state();
+    const double T [5] = {
+        p_state->T(), p_state->Tr(), p_state->Tv(), p_state->Tel(),
+        p_state->Te()
+    };
+
+    if (m_up_to_date && mp_last_thermo == &thermo &&
+        std::equal(T, T+5, m_last_T))
+        return;
+
+    // Not valid until the evaluation below has completed without an error
+    m_up_to_date = false;
+
     // Evaluate all of the different rate coefficients
     m_rate_groups.logOfRateCoefficients(thermo.state(), mp_lnkf);
     
@@ -235,6 +257,10 @@ void RateManager::update(const Thermodynamics::Thermodynamics& thermo)
     
     // Subtract lnkeq(Tb) rate constants from the lnkf(Tb) to get lnkb(Tb)
     m_rate_groups.subtractLnKeq(thermo, mp_gibbs, mp_lnkb);
+
+    std::copy(T, T+5, m_last_T);
+    mp_last_thermo = &thermo;
+    m_up_to_date = true;
 }
 
 //==============================================================================

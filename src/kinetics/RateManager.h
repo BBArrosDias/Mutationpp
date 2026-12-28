@@ -56,7 +56,10 @@ public:
     ~RateManager();
     
     /**
-     * Updates the current values of the rate coefficients.
+     * Updates the current values of the rate coefficients.  For one
+     * thermodynamic object the coefficients depend on the temperatures of the
+     * state only, so the evaluation is skipped when the object is the one of
+     * the last completed update and all its temperatures are the same numbers.
      */
     void update(const Thermodynamics::Thermodynamics& thermo);
     
@@ -128,6 +131,17 @@ private:
     
     /// Stores the indices of non-reversible reactions
     std::vector<size_t> m_irr;
+
+    /// Temperatures (T, Tr, Tv, Tel, Te) of the last completed update
+    double m_last_T [5];
+
+    /// True when the coefficients belong to the temperatures in m_last_T
+    bool m_up_to_date;
+
+    /// The thermodynamic object of the last completed update.  Its data give
+    /// the equilibrium constants, so another object has other coefficients at
+    /// the same temperatures.  Only compared, never used.
+    const Thermodynamics::Thermodynamics* mp_last_thermo;
 };
 
 
