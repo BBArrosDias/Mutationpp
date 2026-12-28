@@ -1103,8 +1103,23 @@ double Thermodynamics::mixtureSMole() const
 {
     double s = 0;
     speciesSOverR(mp_work1);
-    for (int i = 0; i < nSpecies(); ++i)
-        s += (X()[i] > 0.0 ? (mp_work1[i] - std::log(X()[i])) * X()[i] : 0.0);
+    if (nGas() == nSpecies()) {
+        for (int i = 0; i < nSpecies(); ++i)
+            s += (X()[i] > 0.0 ?
+                (mp_work1[i] - std::log(X()[i])) * X()[i] : 0.0);
+        return (s * RU);
+    }
+
+    // Gas species mix with each other only, and a liquid or solid species is
+    // a phase of its own without entropy of mixing
+    double gas = 0.0;
+    for (int i = 0; i < nGas(); ++i)
+        gas += X()[i];
+    for (int i = 0; i < nGas(); ++i)
+        s += (X()[i] > 0.0 ?
+            (mp_work1[i] - std::log(X()[i] / gas)) * X()[i] : 0.0);
+    for (int i = nGas(); i < nSpecies(); ++i)
+        s += mp_work1[i] * X()[i];
     return (s * RU);
 }
 

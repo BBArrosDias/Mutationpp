@@ -187,6 +187,51 @@ TEST_CASE("A solid in a frozen gas has energy equal to enthalpy", "[thermo]")
     }
 }
 
+TEST_CASE("A solid in a frozen gas adds its own entropy and no mixing",
+    "[thermo]")
+{
+    Mixture mix(dustyAir(true));
+    Mixture gas(dustyAir(false));
+
+    const double temperatures [] = {1000.0, 3000.0, 5500.0};
+    const double graphite [] = {0.0, 0.5, 5.0};
+
+    for (int j = 0; j < 3; ++j) for (int k = 0; k < 3; ++k) {
+        const double T = temperatures[j];
+        INFO("T = " << T << ", graphite " << graphite[k] << " mol/m3");
+        const std::vector<double> rho = partialDensities(mix, graphite[k]);
+        const std::vector<double> rho_gas = partialDensities(gas, 0.0);
+        mix.setState(rho.data(), &T, 1);
+        gas.setState(rho_gas.data(), &T, 1);
+        REQUIRE(mix.P() == Approx(gas.P()).epsilon(1.0e-13));
+
+        // Entropy in a cubic metre: that of the same gas in a list without
+        // graphite, and that of the graphite, which does not depend on the
+        // pressure or on how much of it there is
+        std::vector<double> s(6);
+        mix.speciesSOverR(s.data());
+        const double in_gas = gas.density() * gas.mixtureSMass();
+        const double in_solid = graphite[k] * s[5] * RU;
+        CHECK(mix.density() * mix.mixtureSMass() ==
+            Approx(in_gas + in_solid).epsilon(1.0e-12));
+        CHECK(mix.mixtureSMole() ==
+            Approx(mix.mixtureSMass() * mix.mixtureMw()).epsilon(1.0e-13));
+
+        // By hand from the species: mixing with the fractions inside the gas
+        double by_hand = graphite[k] * s[5];
+        for (int i = 0; i < 5; ++i)
+            by_hand += GAS_MOLES[i] * (s[i] - std::log(GAS_MOLES[i] / 0.30));
+        CHECK(mix.mixtureSMole() ==
+            Approx(by_hand * RU / (0.30 + graphite[k])).epsilon(1.0e-12));
+    }
+
+    // 3,000 K with 0.5 mol/m3 of graphite, computed outside the library
+    const double T = 3000.0;
+    const std::vector<double> rho = partialDensities(mix, 0.5);
+    mix.setState(rho.data(), &T, 1);
+    CHECK(mix.mixtureSMass() == Approx(8298.868).epsilon(1.0e-6));
+}
+
 TEST_CASE("A frozen gas with a solid returns through each state input",
     "[thermo]")
 {
