@@ -795,13 +795,34 @@ std::pair<int, int> MultiPhaseEquilSolver::equilibrateTV(
 
     // Special case for 1 species
     if (m_ns == 1) {
-        p_sv[0] = 1.0;
-        for (int i = 0; i < m_ne && m_thermo.nGas() == 1; ++i) {
+        // One species holds the elements only in its own proportions: some
+        // amount of it, p_cv[i] = amount*B(0,i) for every element.  Other
+        // amounts have no solution.  The difference allowed, relative to the
+        // amount of atoms, is the one of the simplex in the general solver
+        // for one mole of atoms: rounding passes, a part in a million does
+        // not.
+        const double tolerance = 1.0e-9;
+        double amount = 0.0, scale = 0.0;
+        for (int i = 0; i < m_ne; ++i)
+            scale += std::abs(p_cv[i]);
+        for (int i = 0; i < m_ne; ++i) {
             if (m_B(0,i) > 0.0) {
-                P = p_cv[i]/m_B(0,i)*RU*T/V;
+                amount = p_cv[i]/m_B(0,i);
                 break;
             }
         }
+        bool held = amount > 0.0;
+        for (int i = 0; i < m_ne && held; ++i)
+            held = std::abs(p_cv[i] - amount*m_B(0,i)) <= tolerance*scale;
+        if (!held) {
+            m_T = 0.;
+            p_sv[0] = 0.;
+            return std::make_pair(-1, -1);
+        }
+
+        p_sv[0] = 1.0;
+        if (m_thermo.nGas() == 1)
+            P = amount*RU*T/V;
         return std::make_pair(0,0);
     }
 

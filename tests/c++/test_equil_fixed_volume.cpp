@@ -563,6 +563,85 @@ TEST_CASE("Equilibrium at given density with one species or no gas",
     CHECK(P == 0.);
 }
 
+TEST_CASE("One species at given density needs the elements in its proportions",
+          "[thermodynamics][equilibrium]")
+{
+    // Carbon dioxide alone at 1000 K and 1 kg/m^3.  With one atom of carbon
+    // for two of oxygen it is an ideal gas of molar mass 12.011 + 2 x 15.9994
+    // g/mol: 188,923.18 Pa with the gas constant of the library.
+    Mixture mix(fromSpecies("CO2"));
+    const double T = 1000., rho = 1.;
+    const double ideal = rho/(0.012011 + 2.*0.0159994)*RU*T;
+    std::vector<double> x(1, 7.);
+    double P = -7.;
+    REQUIRE(mix.equilibriumCompositionAtDensity(
+        T, rho, atoms(mix, {{"C", 1.}, {"O", 2.}}).data(), x.data(), P).first == 0);
+    CHECK(x[0] == 1.);
+    CHECK(std::abs(P/ideal - 1.) < 1.e-12);
+    CHECK(std::abs(P - 188923.18) < 0.01);
+
+    // Other proportions are not carbon dioxide alone: no solution
+    const std::vector<Parts> others = {
+        {{"C", 1.}, {"O", 1.}}, {{"C", 1.}, {"O", 3.}}, {{"C", 2.}, {"O", 2.}},
+        {{"C", 1.}}, {{"O", 1.}}};
+    for (const Parts& parts : others) {
+        INFO("first element " << parts[0].first << ", " << parts.size() << " given");
+        x[0] = P = 7.;
+        CHECK(mix.equilibriumCompositionAtDensity(
+            T, rho, atoms(mix, parts).data(), x.data(), P).first == -1);
+        CHECK(x[0] == 0.);
+        CHECK(P == 0.);
+    }
+
+    // Rounding in the proportions passes, a part in a million does not
+    for (const double sign : {1., -1.}) {
+        x[0] = P = 7.;
+        REQUIRE(mix.equilibriumCompositionAtDensity(T, rho,
+            atoms(mix, {{"C", 1.}, {"O", 2.*(1. + sign*1.e-12)}}).data(),
+            x.data(), P).first == 0);
+        CHECK(x[0] == 1.);
+        CHECK(std::abs(P/ideal - 1.) < 1.e-11);
+        CHECK(mix.equilibriumCompositionAtDensity(T, rho,
+            atoms(mix, {{"C", 1.}, {"O", 2.*(1. + sign*1.e-6)}}).data(),
+            x.data(), P).first == -1);
+        CHECK(x[0] == 0.);
+        CHECK(P == 0.);
+    }
+
+    // The solver itself takes amounts in mol and a volume.  Large and small
+    // amounts are judged alike: 2 mol of carbon with 4 mol of oxygen are
+    // 2 mol of carbon dioxide, and with 2 mol of oxygen they are refused.
+    MultiPhaseEquilSolver solver(mix);
+    std::vector<double> moles(2);
+    for (const double size : {1.e-12, 1., 1.e12}) {
+        INFO("amounts times " << size);
+        const double V = 3.*size;
+        moles[mix.elementIndex("C")] = 2.*size;
+        moles[mix.elementIndex("O")] = 4.*size;
+        x[0] = P = 7.;
+        REQUIRE(solver.equilibrateTV(T, V, moles.data(), x.data(), P).first == 0);
+        CHECK(x[0] == 1.);
+        CHECK(std::abs(P/(2.*size*RU*T/V) - 1.) < 1.e-12);
+        moles[mix.elementIndex("O")] = 2.*size;
+        CHECK(solver.equilibrateTV(T, V, moles.data(), x.data(), P).first == -1);
+        CHECK(x[0] == 0.);
+        CHECK(P == 0.);
+    }
+
+    // One solid species: no pressure, and the same rule for its elements
+    Mixture carbide(fromSpecies("SiC(b)"));
+    x[0] = P = 7.;
+    REQUIRE(carbide.equilibriumCompositionAtDensity(T, rho,
+        atoms(carbide, {{"Si", 1.}, {"C", 1.}}).data(), x.data(), P).first == 0);
+    CHECK(x[0] == 1.);
+    CHECK(P == 0.);
+    x[0] = P = 7.;
+    CHECK(carbide.equilibriumCompositionAtDensity(T, rho,
+        atoms(carbide, {{"Si", 2.}, {"C", 1.}}).data(), x.data(), P).first == -1);
+    CHECK(x[0] == 0.);
+    CHECK(P == 0.);
+}
+
 TEST_CASE("Equilibrium at given density leaves the state of the mixture alone",
           "[thermodynamics][equilibrium]")
 {

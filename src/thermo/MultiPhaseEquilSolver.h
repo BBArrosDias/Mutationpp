@@ -179,7 +179,8 @@ public:
      * @param p_sv on return, species mole fractions
      * @param P    on return, pressure in Pa, zero after a failure
      * @return As equilibrate().  The call also fails if no gas species can
-     * form from the elements that are present.
+     * form from the elements that are present, and for a list of one species
+     * if the elements are not in the proportions of that species.
      */
     std::pair<int,int> equilibrateTV(
         double T, double V, const double *const p_ev, double *const p_sv,
