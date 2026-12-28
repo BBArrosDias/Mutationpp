@@ -347,7 +347,9 @@ void py_export_Mixture(py::module_ &m) {
            "Returns the ratio of mixture averaged specific heats which is a "
            "unitless quantity.")
 
-      .def("mixtureEquilibriumGamma", &Mutation::Mixture::mixtureFrozenGamma,
+      .def("mixtureEquilibriumGamma",
+           static_cast<double (Mutation::Mixture::*)(void)>(
+               &Mutation::Mixture::mixtureEquilibriumGamma),
            "Returns the current equilibrium ratio of mixture averaged specific "
            "heats which is a unitless quantity.")
 

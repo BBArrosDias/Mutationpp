@@ -122,6 +122,15 @@ def test_mixtureEquilibriumGamma():
     assert mixture.mixtureEquilibriumGamma() == pytest.approx(1.39883, abs=1e-5)
 
 
+def test_mixtureEquilibriumGamma_differs_from_frozen():
+    # In cold air the two ratios are equal. In dissociating air the
+    # equilibrium one is the lower.
+    hot = mpp.Mixture("air_11")
+    hot.equilibrate(3000., 101325.)
+    assert hot.mixtureFrozenGamma() == pytest.approx(1.29778, abs=1e-5)
+    assert hot.mixtureEquilibriumGamma() == pytest.approx(1.18748, abs=1e-5)
+
+
 def test_mixtureFrozenCpMass():
     assert mixture.mixtureFrozenCpMass() == pytest.approx(1010.78, abs=1e-2)
 
