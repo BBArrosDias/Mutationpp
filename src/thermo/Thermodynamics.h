@@ -565,13 +565,17 @@ public:
     }
     
     /**
-     * Returns the number density of the mixture given the mixture temperature
-     * and pressure.
+     * Returns the number density of a gas at the given temperature and
+     * pressure, P / (kB T).  Liquid and solid species carry no pressure and are
+     * not counted.
      */
     double numberDensity(const double T, const double P) const;
     
     /**
-     * Returns the current number density of the mixture.
+     * Returns the current number density of the mixture: the particles of all
+     * species in a unit volume, liquid and solid species included, so that its
+     * product with a mole fraction is the number density of that species.
+     * See gasNumberDensity() for the gas alone.
      */
     double numberDensity() const;
     
@@ -584,20 +588,38 @@ public:
     
     /**
      * Returns the density of the mixture in kg/m^3 given the mixture 
-     * temperature and pressure and species mole fractions.
+     * temperature and pressure and species mole fractions.  This is the mass of
+     * all species in the volume that the gas among them fills at the given
+     * pressure.
      */
     double density(
         const double T, const double P, const double *const X) const;
         
     /**
-     * Returns the current mixture density in kg/m^3.
+     * Returns the current mixture density in kg/m^3: the mass of all species
+     * in a unit volume.  Liquid and solid species are counted, with a volume
+     * of their own that is neglected; they carry no pressure.  See gasDensity()
+     * for the gas alone.
      */
     double density() const;
 
     /**
-     * Returns the current species densities.
+     * Returns the current densities of all species in kg/m^3.  Their sum is
+     * density().
      */
     void densities(double* const p_rho) const;
+
+    /**
+     * Returns the mass of the gas species in a unit volume in kg/m^3.  Equal to
+     * density() unless liquid or solid species are present.
+     */
+    double gasDensity() const;
+
+    /**
+     * Returns the number of gas particles in a unit volume.  Equal to
+     * numberDensity() unless liquid or solid species are present.
+     */
+    double gasNumberDensity() const;
 
     /**
      * Returns the unitless vector of species specific heats at constant

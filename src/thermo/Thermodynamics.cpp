@@ -425,7 +425,15 @@ double Thermodynamics::numberDensity() const
     double Th = mp_state->T();
     double Te = mp_state->Te();
     double P  = mp_state->P();
-    return P / (KB * (Th + Xe*(Te - Th)));
+    if (nGas() == nSpecies())
+        return P / (KB * (Th + Xe*(Te - Th)));
+
+    // The pressure counts the gas alone, and this is the number of all
+    // species in the volume, as the mole fractions are
+    double share = 0.0;
+    for (int i = 0; i < nGas(); ++i)
+        share += mp_state->X()[i];
+    return (share > 0.0 ? gasNumberDensity() / share : 0.0);
 }
 
 //==============================================================================
@@ -445,11 +453,21 @@ double Thermodynamics::pressure(
 double Thermodynamics::density(
     const double T, const double P, const double *const X) const
 {
-    double density = 0.0;
+    if (nGas() == nSpecies()) {
+        double density = 0.0;
+        for (int i = 0; i < nGas(); ++i)
+            density += X[i] * speciesMw(i);
+        density *= P / (RU * T);
+        return density;
+    }
+
+    // The mass of all species in the volume that the gas fills at P and T
+    double mass = 0.0, gas = 0.0;
+    for (int i = 0; i < nSpecies(); ++i)
+        mass += X[i] * speciesMw(i);
     for (int i = 0; i < nGas(); ++i)
-        density += X[i] * speciesMw(i);
-    density *= P / (RU * T);
-    return density;
+        gas += X[i];
+    return (gas > 0.0 ? mass * P / (RU * T * gas) : 0.0);
 }
 
 //==============================================================================
@@ -465,8 +483,41 @@ double Thermodynamics::density() const
 void Thermodynamics::densities(double* const p_rho) const
 {
     double rho = density();
-    for (int i = 0; i < nGas(); ++i)
+    for (int i = 0; i < nSpecies(); ++i)
         p_rho[i] = rho * Y()[i];
+}
+
+//==============================================================================
+
+double Thermodynamics::gasDensity() const
+{
+    const double rho = density();
+    if (nGas() == nSpecies())
+        return rho;
+
+    double gas = 0.0;
+    for (int i = 0; i < nGas(); ++i)
+        gas += Y()[i];
+    return rho * gas;
+}
+
+//==============================================================================
+
+double Thermodynamics::gasNumberDensity() const
+{
+    const double Xe = (hasElectrons() ? mp_state->X()[0] : 0.0);
+    const double Th = mp_state->T();
+    const double Te = mp_state->Te();
+    if (nGas() == nSpecies())
+        return mp_state->P() / (KB * (Th + Xe*(Te - Th)));
+
+    // Electrons are a share of the gas here, not of all species
+    double gas = 0.0;
+    for (int i = 0; i < nGas(); ++i)
+        gas += mp_state->X()[i];
+    if (!(gas > 0.0))
+        return 0.0;
+    return mp_state->P() / (KB * (Th + Xe/gas*(Te - Th)));
 }
 
 //==============================================================================
