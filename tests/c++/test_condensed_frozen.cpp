@@ -287,10 +287,35 @@ TEST_CASE("Graphite alone in a frozen state has no pressure and is refused",
     mix.setState(rho.data(), &T, 1);
     const double P = mix.P();
 
+    const std::vector<double> X(mix.X(), mix.X()+6);
+
     // No gas in the volume: no pressure, and the state is kept
     std::vector<double> solid(6, 0.0);
     solid[5] = 0.1;
     CHECK_THROWS(mix.setState(solid.data(), &T, 1));
     CHECK(mix.P() == P);
     CHECK(mix.T() == T);
+
+    // Mass fractions of graphite alone with a pressure: there is no gas to
+    // carry that pressure.  Refused as well, and the state is kept.
+    const double PT [] = {101325.0, 1500.0};
+    solid[5] = 1.0;
+    CHECK_THROWS(mix.setState(solid.data(), PT, 2));
+    CHECK(mix.P() == P);
+    CHECK(mix.T() == T);
+    for (int i = 0; i < 6; ++i)
+        CHECK(mix.X()[i] == X[i]);
+
+    // A millionth of the mass as nitrogen carries it: the nitrogen has the
+    // density of nitrogen alone at this pressure, 28.0134 g/mol P/(R T), and
+    // the density of all is a million times that.
+    std::vector<double> Y(6, 0.0);
+    Y[3] = 1.0e-6;
+    Y[5] = 1.0 - 1.0e-6;
+    REQUIRE_NOTHROW(mix.setState(Y.data(), PT, 2));
+    CHECK(mix.P() == PT[0]);
+    CHECK(mix.T() == PT[1]);
+    const double nitrogen = 0.0280134*PT[0]/(RU*PT[1]);
+    CHECK(mix.density() == Approx(nitrogen/1.0e-6).epsilon(1.0e-12));
+    CHECK(mix.gasDensity() == Approx(nitrogen).epsilon(1.0e-12));
 }

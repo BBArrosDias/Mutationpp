@@ -145,6 +145,9 @@ public:
             break;
 
         case 2:
+            // A pressure needs gas to carry it
+            if (!(gas > 0.))
+                reject("No gas species to carry the pressure");
             trialP = p_energy[0];
             trialT = p_energy[1];
             break;
