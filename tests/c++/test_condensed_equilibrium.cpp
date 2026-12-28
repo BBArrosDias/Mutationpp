@@ -162,3 +162,212 @@ TEST_CASE("Equilibrium with a liquid or solid: species energies and frozen prope
             mix.mixtureFrozenGamma()*P/mix.density())).epsilon(1.0e-12));
     }
 }
+
+namespace {
+
+// Derivatives of the controls computed outside the library by centred
+// differences of the independent solution: mole fractions over all species
+// with temperature (1/K) and pressure (1/Pa), density with pressure at fixed
+// temperature (kg/(m3 Pa)), equilibrium heat capacity at constant volume
+// (J/(kg K)), ratio of the equilibrium heat capacities and sound speed (m/s)
+struct Derivatives {
+    double dXdT [4];
+    double dXdP [4];
+    double dRhodP;
+    double cv;
+    double gamma;
+    double sound_speed;
+};
+
+const Derivatives DERIVATIVES [] = {
+    {{0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0},
+     3.20921581559e-06, 1259.84021897, 1.16489001135, 602.480505177},
+    {{0.0, 0.000776833152076, -0.000776833152055, 0.0},
+     {0.0, -5.80865265470e-07, 5.80865265609e-07, 0.0},
+     6.45712079472e-06, 3311.45756972, 1.26818744723, 443.171955236},
+    {{0.0, 0.000576538550810, -0.000288269275398, -0.000288269275339},
+     {0.0, -2.49560857465e-07, 1.24780428733e-07, 1.24780428767e-07},
+     6.17549265503e-06, 3526.28814381, 1.13744070281, 429.169230900}
+};
+
+} // namespace
+
+TEST_CASE("Equilibrium with a liquid or solid: derivatives of the mole fractions",
+    "[thermo][equilibrium]")
+{
+    for (int k = 0; k < 3; ++k) {
+        const Control& c = CONTROLS[k];
+        const Derivatives& d = DERIVATIVES[k];
+        INFO(c.species);
+        Mixture mix(options(c));
+        setElements(mix, c);
+        const int ns = mix.nSpecies();
+        double P = 101325.0, T = c.T;
+
+        mix.setState(&P, &T, 1);
+        std::vector<double> dXdT(ns), dXdP(ns);
+        mix.dXidT(dXdT.data());
+        mix.dXidP(dXdP.data());
+
+        // The fractions of all species keep summing to one
+        double sumT = 0.0, sumP = 0.0;
+        for (int i = 0; i < ns; ++i) {
+            sumT += dXdT[i];
+            sumP += dXdP[i];
+        }
+        CHECK(std::abs(sumT) < 1.0e-15);
+        CHECK(std::abs(sumP) < 1.0e-18);
+
+        for (int i = 0; i < ns; ++i) {
+            INFO(mix.speciesName(i));
+            CHECK(dXdT[i] == Approx(d.dXdT[i]).epsilon(1.0e-6).margin(1e-12));
+            CHECK(dXdP[i] == Approx(d.dXdP[i]).epsilon(1.0e-6).margin(1e-15));
+        }
+
+        // Against centred differences of the library's own equilibrium
+        const double hT = 0.01, hP = 1.0;
+        std::vector<double> up(ns), down(ns);
+        double Tp = T + hT, Tm = T - hT, Pp = P + hP, Pm = P - hP;
+        mix.setState(&P, &Tp, 1);
+        std::copy(mix.X(), mix.X() + ns, up.begin());
+        mix.setState(&P, &Tm, 1);
+        std::copy(mix.X(), mix.X() + ns, down.begin());
+        for (int i = 0; i < ns; ++i) {
+            INFO(mix.speciesName(i));
+            CHECK(dXdT[i] == Approx((up[i]-down[i])/(2.0*hT))
+                .epsilon(1.0e-5).margin(1.0e-10));
+        }
+        mix.setState(&Pp, &T, 1);
+        std::copy(mix.X(), mix.X() + ns, up.begin());
+        mix.setState(&Pm, &T, 1);
+        std::copy(mix.X(), mix.X() + ns, down.begin());
+        for (int i = 0; i < ns; ++i) {
+            INFO(mix.speciesName(i));
+            CHECK(dXdP[i] == Approx((up[i]-down[i])/(2.0*hP))
+                .epsilon(1.0e-5).margin(1.0e-13));
+        }
+    }
+}
+
+TEST_CASE("Equilibrium with a liquid or solid: density derivative, heat capacity and sound speed",
+    "[thermo][equilibrium]")
+{
+    for (int k = 0; k < 3; ++k) {
+        const Control& c = CONTROLS[k];
+        const Derivatives& d = DERIVATIVES[k];
+        INFO(c.species);
+        Mixture mix(options(c));
+        setElements(mix, c);
+        double P = 101325.0, T = c.T;
+        mix.setState(&P, &T, 1);
+
+        const double dRhodP = mix.dRhodP();
+        const double cp = mix.mixtureEquilibriumCpMass();
+        const double cv = mix.mixtureEquilibriumCvMass();
+        const double gamma = mix.mixtureEquilibriumGamma();
+        const double sound_speed = mix.equilibriumSoundSpeed();
+
+        CHECK(dRhodP == Approx(d.dRhodP).epsilon(1.0e-7));
+        CHECK(cv == Approx(d.cv).epsilon(1.0e-7));
+        CHECK(gamma == Approx(d.gamma).epsilon(1.0e-7));
+        CHECK(sound_speed == Approx(d.sound_speed).epsilon(1.0e-7));
+
+        // Relations between them
+        CHECK(gamma == Approx(cp/cv).epsilon(1.0e-12));
+        CHECK(sound_speed ==
+            Approx(std::sqrt(gamma/dRhodP)).epsilon(1.0e-12));
+
+        // The density and the energy by centred differences of the library
+        const double hT = 0.01, hP = 1.0;
+        double Tp = T + hT, Tm = T - hT, Pp = P + hP, Pm = P - hP;
+        mix.setState(&Pp, &T, 1);
+        const double rho_Pp = mix.density(), e_Pp = mix.mixtureEnergyMass();
+        mix.setState(&Pm, &T, 1);
+        const double rho_Pm = mix.density(), e_Pm = mix.mixtureEnergyMass();
+        mix.setState(&P, &Tp, 1);
+        const double rho_Tp = mix.density(), e_Tp = mix.mixtureEnergyMass();
+        mix.setState(&P, &Tm, 1);
+        const double rho_Tm = mix.density(), e_Tm = mix.mixtureEnergyMass();
+
+        const double drdp = (rho_Pp - rho_Pm)/(2.0*hP);
+        const double drdt = (rho_Tp - rho_Tm)/(2.0*hT);
+        const double dedp = (e_Pp - e_Pm)/(2.0*hP);
+        const double dedt = (e_Tp - e_Tm)/(2.0*hT);
+        CHECK(dRhodP == Approx(drdp).epsilon(1.0e-6));
+        // Energy with temperature at fixed density
+        CHECK(cv == Approx(dedt - dedp*drdt/drdp).epsilon(1.0e-5));
+    }
+}
+
+TEST_CASE("Equilibrium with a solid: derivatives when the number of moles changes",
+    "[thermo][equilibrium]")
+{
+    // Nitrogen that dissociates, N2 = 2 N, and carries graphite.  The moles
+    // of gas grow with temperature while those of graphite stay, so that the
+    // fraction of graphite over all species falls.  (Graphite at this
+    // temperature is arithmetic only.)
+    MixtureOptions opts;
+    opts.setSpeciesDescriptor("N N2 C(gr)");
+    opts.setStateModel("Equil");
+    opts.setThermodynamicDatabase("NASA-9");
+    Mixture mix(opts);
+    std::vector<double> xe(mix.nElements(), 0.0);
+    xe[mix.elementIndex("N")] = 2.0;
+    xe[mix.elementIndex("C")] = 1.0;
+    mix.setDefaultComposition(xe.data());
+
+    double P = 101325.0, T = 5500.0;
+    mix.setState(&P, &T, 1);
+    REQUIRE(mix.X()[0] > 0.02);
+    REQUIRE(mix.X()[2] > 0.3);
+
+    std::vector<double> dXdT(3), dXdP(3);
+    mix.dXidT(dXdT.data());
+    mix.dXidP(dXdP.data());
+    const double dRhodP = mix.dRhodP();
+    const double cv = mix.mixtureEquilibriumCvMass();
+    const double gamma = mix.mixtureEquilibriumGamma();
+    const double sound_speed = mix.equilibriumSoundSpeed();
+    const double cp = mix.mixtureEquilibriumCpMass();
+
+    CHECK(std::abs(dXdT[0] + dXdT[1] + dXdT[2]) < 1.0e-15);
+    CHECK(std::abs(dXdP[0] + dXdP[1] + dXdP[2]) < 1.0e-18);
+    CHECK(dXdT[0] > 0.0);     // more atoms
+    CHECK(dXdT[2] < 0.0);     // the same graphite among more moles
+    CHECK(dXdP[2] > 0.0);
+
+    const double hT = 0.05, hP = 5.0;
+    double Tp = T + hT, Tm = T - hT, Pp = P + hP, Pm = P - hP;
+    std::vector<double> up(3), down(3);
+
+    mix.setState(&P, &Tp, 1);
+    std::copy(mix.X(), mix.X() + 3, up.begin());
+    const double rho_Tp = mix.density(), e_Tp = mix.mixtureEnergyMass();
+    mix.setState(&P, &Tm, 1);
+    std::copy(mix.X(), mix.X() + 3, down.begin());
+    const double rho_Tm = mix.density(), e_Tm = mix.mixtureEnergyMass();
+    for (int i = 0; i < 3; ++i) {
+        INFO(mix.speciesName(i));
+        CHECK(dXdT[i] == Approx((up[i]-down[i])/(2.0*hT)).epsilon(1.0e-5));
+    }
+
+    mix.setState(&Pp, &T, 1);
+    std::copy(mix.X(), mix.X() + 3, up.begin());
+    const double rho_Pp = mix.density(), e_Pp = mix.mixtureEnergyMass();
+    mix.setState(&Pm, &T, 1);
+    std::copy(mix.X(), mix.X() + 3, down.begin());
+    const double rho_Pm = mix.density(), e_Pm = mix.mixtureEnergyMass();
+    for (int i = 0; i < 3; ++i) {
+        INFO(mix.speciesName(i));
+        CHECK(dXdP[i] == Approx((up[i]-down[i])/(2.0*hP)).epsilon(1.0e-5));
+    }
+
+    const double drdp = (rho_Pp - rho_Pm)/(2.0*hP);
+    const double drdt = (rho_Tp - rho_Tm)/(2.0*hT);
+    const double dedp = (e_Pp - e_Pm)/(2.0*hP);
+    const double dedt = (e_Tp - e_Tm)/(2.0*hT);
+    CHECK(dRhodP == Approx(drdp).epsilon(1.0e-6));
+    CHECK(cv == Approx(dedt - dedp*drdt/drdp).epsilon(1.0e-5));
+    CHECK(gamma == Approx(cp/cv).epsilon(1.0e-12));
+    CHECK(sound_speed == Approx(std::sqrt(gamma/dRhodP)).epsilon(1.0e-12));
+}

@@ -757,7 +757,8 @@ public:
     
     /**
      * Returns the derivative of mole fraction w.t.r temperature for the given
-     * equilibrium mixture.
+     * equilibrium mixture.  The mole fractions are those of X(), over all
+     * species, liquid and solid species included.
      * dxdt - on return, the dX_i/dT derivatives
      */
     void dXidT(double* const dxdt) const;
@@ -765,7 +766,7 @@ public:
     /**
      * Returns the species derivatives of mole fraction w.r.t. pressure for the
      * given equilibrium mixture.  Note that it is assumed the state model is an
-     * equilibrium one.
+     * equilibrium one.  The mole fractions are those of X(), over all species.
      */
     void dXidP(double* const dxdp) const;
 
@@ -1009,6 +1010,13 @@ private:
 
     void sumSpeciesMass(
         const double* const p_s, double* const p_e, const int size) const;
+
+    /**
+     * Change of the equilibrium mole fractions of all species for a change
+     * p_dg of the nondimensional species Gibbs energies.  The two arrays may
+     * be the same.
+     */
+    void equilDXdg(const double* const p_dg, double* const p_dX) const;
     
     /**
      * Loads the elements and species given by the species names vector from the

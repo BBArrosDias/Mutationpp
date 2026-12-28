@@ -30,6 +30,7 @@
 #include "Utilities.h"
 #include "Composition.h"
 
+#include <vector>
 #include <set>
 
 using namespace std;
@@ -685,6 +686,67 @@ double Thermodynamics::mixtureEquilibriumCpMass()
 
 //==============================================================================
 
+namespace {
+
+/**
+ * Change of the share of the gas among the moles of all species, divided by
+ * that share, for a change p_dX of the mole fractions.  The density is the
+ * mass of all species in the volume of the gas, P Mw / (R T share), so this
+ * enters its derivatives.  Zero for a list of gas species.
+ */
+double relativeGasShareChange(
+    const Thermodynamics& thermo, const double* const p_dX)
+{
+    if (thermo.nGas() == thermo.nSpecies())
+        return 0.0;
+
+    double share = 0.0, change = 0.0;
+    for (int i = 0; i < thermo.nGas(); ++i) {
+        share += thermo.X()[i];
+        change += p_dX[i];
+    }
+    return (share > 0.0 ? change / share : 0.0);
+}
+
+} // namespace
+
+//==============================================================================
+
+void Thermodynamics::equilDXdg(
+    const double* const p_dg, double* const p_dX) const
+{
+    if (nGas() == nSpecies()) {
+        mp_equil->dXdg(p_dg, p_dX);
+        return;
+    }
+
+    // The mole fractions count all species, and so do their derivatives: from
+    // the change of the moles, dX_j = (dN_j - X_j sum_k dN_k) / sum_k N_k.
+    // The solver's dXdg gives the change inside each phase, which is zero for
+    // a liquid or solid species whatever amount of it forms.
+    const int ns = nSpecies();
+    std::vector<double> moles(ns);
+    mp_equil->speciesMoles(moles.data());
+
+    double total = 0.0;
+    for (int j = 0; j < ns; ++j)
+        total += moles[j];
+    if (!(total > 0.0)) {
+        // No equilibrium has been computed: nothing to differentiate
+        mp_equil->dXdg(p_dg, p_dX);
+        return;
+    }
+
+    mp_equil->dNdg(p_dg, p_dX);
+    double change = 0.0;
+    for (int j = 0; j < ns; ++j)
+        change += p_dX[j];
+    for (int j = 0; j < ns; ++j)
+        p_dX[j] = (p_dX[j] - X()[j]*change) / total;
+}
+
+//==============================================================================
+
 void Thermodynamics::dXidT(double* const p_dxdt) const
 {   
     const double T = this->T();
@@ -694,7 +756,7 @@ void Thermodynamics::dXidT(double* const p_dxdt) const
     for (int j = 0; j < nSpecies(); ++j)
         p_dxdt[j] = -p_dxdt[j] / T;
 
-    mp_equil->dXdg(p_dxdt, p_dxdt);
+    equilDXdg(p_dxdt, p_dxdt);
 }
 
 void Thermodynamics::dXidP(double* const p_dxdp) const
@@ -704,7 +766,7 @@ void Thermodynamics::dXidP(double* const p_dxdp) const
         p_dxdp[i] = 1.0/P;
     for (int i = nGas(); i < nSpecies(); ++i)
         p_dxdp[i] = 0.0;
-    mp_equil->dXdg(p_dxdp, p_dxdp);
+    equilDXdg(p_dxdp, p_dxdp);
 }
 
 void Thermodynamics::dXjdci(int i, double* const p_dxdc) const
@@ -726,14 +788,15 @@ double Thermodynamics::dRhodP()
         mp_work2[i] = 1.0/P;
     for (int i = nGas(); i < nSpecies(); ++i)
         mp_work2[i] = 0.0;
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dT
+    const double dGasdP = relativeGasShareChange(*this, mp_work2);
     double dMwdP = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdP += mp_work2[i] * speciesMw(i);
 
-    return (rho*(dMwdP/Mwmix+1.0/P));
+    return (rho*(dMwdP/Mwmix+1.0/P-dGasdP));
 }
 
 //==============================================================================
@@ -773,9 +836,10 @@ double Thermodynamics::mixtureEquilibriumCvMass()
     // Compute dX/dT
     for (int j = 0; j < nSpecies(); ++j)
         mp_work2[j] = -mp_work1[j] / T;
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dT
+    const double dGasdT = relativeGasShareChange(*this, mp_work2);
     double dMwdT = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdT += mp_work2[i] * speciesMw(i);
@@ -797,9 +861,10 @@ double Thermodynamics::mixtureEquilibriumCvMass()
         mp_work2[i] = 1.0/P;
     for (int i = nGas(); i < nSpecies(); ++i)
         mp_work2[i] = 0.0;
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dP
+    const double dGasdP = relativeGasShareChange(*this, mp_work2);
     double dMwdP = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdP += mp_work2[i] * speciesMw(i);
@@ -807,12 +872,12 @@ double Thermodynamics::mixtureEquilibriumCvMass()
     // Compute de/dP
     double dedp = 0.0;
     for (int i = 0; i < nSpecies(); i++)
-        dedp += (mp_work1[i] - 1.0) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
+        dedp += (mp_work1[i] - (i < nGas() ? 1.0 : 0.0)) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
     dedp *= (RU * T / (Mwmix*Mwmix));
 
     // Compute density and energy derivatives
-    const double drdt = dMwdT/Mwmix - 1.0/T; // note we leave out rho*(...)
-    const double drdp = dMwdP/Mwmix + 1.0/P; // here also
+    const double drdt = dMwdT/Mwmix - 1.0/T - dGasdT; // without rho*(...)
+    const double drdp = dMwdP/Mwmix + 1.0/P - dGasdP; // here also
 
     return (cp + (P/rho - dedp/drdp)*drdt);
 }
@@ -913,9 +978,10 @@ double Thermodynamics::mixtureEquilibriumGamma()
     for (int j = 0; j < nSpecies(); ++j)
         mp_work2[j] = -mp_work1[j] / T;
 
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dT
+    const double dGasdT = relativeGasShareChange(*this, mp_work2);
     double dMwdT = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdT += mp_work2[i] * speciesMw(i);
@@ -937,9 +1003,10 @@ double Thermodynamics::mixtureEquilibriumGamma()
         mp_work2[i] = 1.0/P;
     for (int i = nGas(); i < nSpecies(); ++i)
         mp_work2[i] = 0.0;
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dP
+    const double dGasdP = relativeGasShareChange(*this, mp_work2);
     double dMwdP = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdP += mp_work2[i] * speciesMw(i);
@@ -947,12 +1014,12 @@ double Thermodynamics::mixtureEquilibriumGamma()
     // Compute de/dP
     double dedp = 0.0;
     for (int i = 0; i < nSpecies(); i++)
-        dedp += (mp_work1[i] - 1.0) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
+        dedp += (mp_work1[i] - (i < nGas() ? 1.0 : 0.0)) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
     dedp *= (RU * T / (Mwmix*Mwmix));
 
     // Compute density and energy derivatives
-    const double drdt = dMwdT/Mwmix - 1.0/T; // note we leave out rho*(...)
-    const double drdp = dMwdP/Mwmix + 1.0/P; // here also
+    const double drdt = dMwdT/Mwmix - 1.0/T - dGasdT; // without rho*(...)
+    const double drdp = dMwdP/Mwmix + 1.0/P - dGasdP; // here also
 
     //return (dedt - dedp*drdt/drdp);
     return cp / (cp + (P/rho - dedp/drdp)*drdt);
@@ -973,9 +1040,10 @@ double Thermodynamics::equilibriumSoundSpeed()
     for (int j = 0; j < nSpecies(); ++j)
         mp_work2[j] = -mp_work1[j] / T;
 
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dT
+    const double dGasdT = relativeGasShareChange(*this, mp_work2);
     double dMwdT = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdT += mp_work2[i] * speciesMw(i);
@@ -997,9 +1065,10 @@ double Thermodynamics::equilibriumSoundSpeed()
         mp_work2[i] = 1.0/P;
     for (int i = nGas(); i < nSpecies(); ++i)
         mp_work2[i] = 0.0;
-    mp_equil->dXdg(mp_work2, mp_work2);
+    equilDXdg(mp_work2, mp_work2);
 
     // Compute dMw/dP
+    const double dGasdP = relativeGasShareChange(*this, mp_work2);
     double dMwdP = 0.0;
     for (int i = 0; i < nSpecies(); ++i)
         dMwdP += mp_work2[i] * speciesMw(i);
@@ -1007,12 +1076,12 @@ double Thermodynamics::equilibriumSoundSpeed()
     // Compute de/dP
     double dedp = 0.0;
     for (int i = 0; i < nSpecies(); i++)
-        dedp += (mp_work1[i] - 1.0) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
+        dedp += (mp_work1[i] - (i < nGas() ? 1.0 : 0.0)) * (mp_work2[i]*Mwmix - p_X[i]*dMwdP);
     dedp *= (RU * T / (Mwmix*Mwmix));
 
     // Compute density and energy derivatives
-    const double drdt = dMwdT/Mwmix - 1.0/T; // note we leave out rho*(...)
-    const double drdp = dMwdP/Mwmix + 1.0/P; // here also
+    const double drdt = dMwdT/Mwmix - 1.0/T - dGasdT; // without rho*(...)
+    const double drdp = dMwdP/Mwmix + 1.0/P - dGasdP; // here also
 
     return std::sqrt(cp / ((cp + (P/rho - dedp/drdp)*drdt) * rho * drdp));
 }
