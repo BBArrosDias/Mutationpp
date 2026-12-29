@@ -60,6 +60,17 @@ public:
     EquilStateModel(const Thermodynamics& thermo)
         : StateModel(thermo, 1, 1)
     {
+        // Only the gas carries pressure, and the unit volume is that of the
+        // gas.  A species list without gas species has neither: the density
+        // and the energy per mass of its states could not be given back.
+        if (m_thermo.nGas() == 0)
+            throw Error("Equil state model")
+                << "The species list holds no gas species.  Only the gas "
+                << "carries pressure, and the volume is that of the gas, so "
+                << "liquid and solid species alone have no equilibrium "
+                << "state here.  Add a gas species to the list; the "
+                << "composition functions also answer with ChemNonEq1T.";
+
         const int ns = m_thermo.nSpecies();
 
         // Allocate work storage
@@ -105,6 +116,9 @@ public:
      * the pressure is that of the gas.  density() returns the given density.
      * An energy inside the step that the energy makes where one liquid or
      * solid replaces another (melting) has no temperature.
+     *
+     * A species list without gas species has no state: the constructor
+     * refuses it.
      */
     virtual void setState(
         const double* const p_mass, const double* const p_energy,

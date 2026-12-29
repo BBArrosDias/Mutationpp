@@ -29,6 +29,7 @@
 #include <catch.hpp>
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 using namespace Mutation;
@@ -370,4 +371,81 @@ TEST_CASE("Equilibrium with a solid: derivatives when the number of moles change
     CHECK(cv == Approx(dedt - dedp*drdt/drdp).epsilon(1.0e-5));
     CHECK(gamma == Approx(cp/cv).epsilon(1.0e-12));
     CHECK(sound_speed == Approx(std::sqrt(gamma/dRhodP)).epsilon(1.0e-12));
+}
+
+/**
+ * Only the gas carries pressure, and the unit volume is that of the gas.  A
+ * species list without gas species has neither: before, the equilibrium
+ * model gave such a state a density of zero and an energy that is not finite.
+ * It now refuses the list.  The composition functions still answer with the
+ * model of frozen chemistry.
+ */
+TEST_CASE("The equilibrium model refuses a species list without gas species",
+    "[thermo][equilibrium]")
+{
+    for (const char* list : {"C(gr)", "Na(cr) Na(L)"}) {
+        MixtureOptions opts;
+        opts.setSpeciesDescriptor(list);
+        opts.setThermodynamicDatabase("NASA-9");
+
+        for (const char* model : {"Equil", "EquilTP"}) {
+            INFO(list << " with " << model);
+            opts.setStateModel(model);
+            try {
+                Mixture mix(opts);
+                FAIL("a list without gas species was accepted");
+            } catch (const Error& e) {
+                CHECK(std::string(e.what()).find("no gas species") !=
+                    std::string::npos);
+            }
+        }
+
+        INFO(list << " with ChemNonEq1T");
+        opts.setStateModel("ChemNonEq1T");
+        Mixture mix(opts);
+        REQUIRE(mix.nGas() == 0);
+
+        // Below and above the melting point of sodium, 371 K
+        for (double T : {300.0, 400.0}) {
+            std::vector<double> x(mix.nSpecies(), -1.0);
+            const double xe = 1.0;
+            REQUIRE(mix.equilibriumComposition(
+                T, ONEATM, &xe, x.data()).first >= 0);
+            if (mix.nSpecies() == 1) {
+                CHECK(x[0] == 1.0);
+            } else {
+                const int liquid = mix.speciesIndex("Na(L)");
+                const int solid  = mix.speciesIndex("Na(cr)");
+                REQUIRE(liquid >= 0);
+                REQUIRE(solid >= 0);
+                const double melted = T > 371.0 ? 1.0 : 0.0;
+                CHECK(x[liquid] == Approx(melted).margin(1.0e-12));
+                CHECK(x[solid]  == Approx(1.0 - melted).margin(1.0e-12));
+            }
+        }
+    }
+
+    // One gas species beside the solid is enough, with or without atoms for
+    // the solid
+    MixtureOptions opts;
+    opts.setSpeciesDescriptor("N2 C(gr)");
+    opts.setThermodynamicDatabase("NASA-9");
+    opts.setStateModel("Equil");
+    Mixture mix(opts);
+    REQUIRE(mix.nGas() == 1);
+
+    std::vector<double> xe(mix.nElements(), 0.0);
+    xe[mix.elementIndex("N")] = 1.0;
+    double PT [] = {ONEATM, 1000.0};
+    mix.setState(xe.data(), PT, 2);
+    CHECK(mix.X()[mix.speciesIndex("N2")] == Approx(1.0).epsilon(1.0e-12));
+    const double nitrogen =
+        ONEATM*mix.speciesMw(mix.speciesIndex("N2"))/(RU*1000.0);
+    CHECK(mix.density() == Approx(nitrogen).epsilon(1.0e-12));
+
+    xe[mix.elementIndex("C")] = 2.0;
+    mix.setState(xe.data(), PT, 2);
+    CHECK(mix.X()[mix.speciesIndex("C(gr)")] == Approx(0.8).epsilon(1.0e-12));
+    CHECK(mix.density() > 0.0);
+    CHECK(std::isfinite(mix.mixtureEnergyMass()));
 }
