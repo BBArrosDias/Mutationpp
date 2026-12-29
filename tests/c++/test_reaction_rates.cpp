@@ -86,10 +86,11 @@ TEST_CASE("Arrhenius rate laws work correctly", "[kinetics]")
 }
 
 /**
- * Loads a mechanism given as text and returns its forward rate coefficients
- * at 6000 K.
+ * Creates a mixture with a mechanism given as text.
  */
-static std::vector<double> rateCoefficients(const std::string& mechanism)
+static std::unique_ptr<Mixture> createMixture(
+    const std::string& mechanism, const std::string& state_model,
+    const std::string& species)
 {
     // The temporary file is written to the current folder
     struct Directory {
@@ -102,16 +103,25 @@ static std::vector<double> rateCoefficients(const std::string& mechanism)
     file.close();
 
     MixtureOptions options;
-    options.setStateModel("ChemNonEq1T");
+    options.setStateModel(state_model);
     options.setThermodynamicDatabase("RRHO");
-    options.setSpeciesDescriptor("N O NO N2 O2");
+    options.setSpeciesDescriptor(species);
     options.setDefaultComposition("N2: 0.79, O2: 0.21");
     options.setMechanism(file.filename());
-    Mixture mix(options);
+    return std::unique_ptr<Mixture>(new Mixture(options));
+}
 
-    mix.equilibrate(6000.0, ONEATM);
-    std::vector<double> kf(mix.nReactions());
-    mix.forwardRateCoefficients(kf.data());
+/**
+ * Loads a mechanism given as text and returns its forward rate coefficients
+ * at 6000 K.
+ */
+static std::vector<double> rateCoefficients(const std::string& mechanism)
+{
+    std::unique_ptr<Mixture> mix =
+        createMixture(mechanism, "ChemNonEq1T", "N O NO N2 O2");
+    mix->equilibrate(6000.0, ONEATM);
+    std::vector<double> kf(mix->nReactions());
+    mix->forwardRateCoefficients(kf.data());
     return kf;
 }
 
@@ -272,3 +282,82 @@ TEST_CASE("Incomplete Arrhenius unit lists are rejected", "[kinetics]")
     }
 }
 
+/**
+ * A reaction by electron impact has an electron on both sides.  The electrons
+ * give its energy and take it back, so both of its directions follow the
+ * electron temperature Te.  A gas whose composition is in equilibrium at Te
+ * then has no net reaction of this kind, whatever the temperature T of the
+ * heavy species is.
+ */
+TEST_CASE("Reactions by electron impact follow the electron temperature",
+    "[kinetics]")
+{
+    // The same reactions written in both directions.  The last one has no
+    // electron and follows T.
+    const std::string species = "e- N+ O- N O NO N2";
+    struct Case { std::string formula; ReactionType type; };
+    const std::vector<std::vector<Case>> mechanisms = {
+        {{"N+e-=N++e-+e-", IONIZATION_E}, {"N2+e-=N+N+e-", DISSOCIATION_E},
+         {"O+e-+e-=O-+e-", ELECTRONIC_ATTACHMENT_E}, {"N2+O=NO+N", EXCHANGE}},
+        {{"N++e-+e-=N+e-", ION_RECOMBINATION_E}, {"N+N+e-=N2+e-", RECOMBINATION_E},
+         {"O-+e-=O+e-+e-", ELECTRONIC_DETACHMENT_E}, {"NO+N=N2+O", EXCHANGE}}
+    };
+
+    MixtureOptions options;
+    options.setStateModel("Equil");
+    options.setThermodynamicDatabase("RRHO");
+    options.setSpeciesDescriptor(species);
+    options.setDefaultComposition("N: 0.79, O: 0.21");
+    Mixture equil(options);
+    const int ns = equil.nSpecies();
+
+    for (const std::vector<Case>& cases : mechanisms) {
+        std::string text = "<mechanism>";
+        for (const Case& c : cases)
+            text += "<reaction formula=\"" + c.formula + "\"><arrhenius "
+                "A=\"1.0e6\" n=\"-0.5\" T=\"30000.0\" /></reaction>";
+        std::unique_ptr<Mixture> mix =
+            createMixture(text + "</mechanism>", "ChemNonEqTTv", species);
+        const int nr = mix->nReactions();
+        REQUIRE(nr == cases.size());
+        std::vector<double> rho(ns), g(ns), kf(nr), kb(nr), ropf(nr), ropb(nr);
+
+        for (double Te : {6000.0, 9000.0, 14000.0}) {
+            equil.equilibrate(Te, 1.0e4);
+            equil.densities(rho.data());
+            for (double T : {3000.0, 9000.0, 20000.0}) {
+                double temperatures[2] = {T, Te};
+                mix->setState(rho.data(), temperatures, 1);
+                mix->forwardRateCoefficients(kf.data());
+                mix->backwardRateCoefficients(kb.data());
+                mix->forwardRatesOfProgress(ropf.data());
+                mix->backwardRatesOfProgress(ropb.data());
+
+                for (int r = 0; r < nr; ++r) {
+                    INFO(cases[r].formula << ", T " << T << ", Te " << Te);
+                    const Reaction& reaction = mix->reactions()[r];
+                    REQUIRE(reaction.type() == cases[r].type);
+                    const bool heavy = (cases[r].type == EXCHANGE);
+                    const double Tr = (heavy ? T : Te);
+
+                    // The equilibrium constant follows from Gibbs energies
+                    double ln_kc = 0.0;
+                    mix->speciesSTGOverRT(Tr, g.data());
+                    for (int i = 0; i < ns; ++i)
+                        ln_kc += (reaction.product(i) - reaction.reactant(i)) *
+                            (std::log(ONEATM/(RU*Tr)) - g[i]);
+                    const double k =
+                        1.0e6*std::pow(Tr, -0.5)*std::exp(-30000.0/Tr);
+                    CHECK(kf[r] == Approx(k).epsilon(1.0e-10));
+                    CHECK(kb[r] == Approx(k*std::exp(-ln_kc)).epsilon(1.0e-10));
+
+                    const double net = std::abs(ropf[r] - ropb[r])/ropf[r];
+                    if (heavy && T != Te)
+                        CHECK(net > 0.01);
+                    else
+                        CHECK(net < 1.0e-9);
+                }
+            }
+        }
+    }
+}

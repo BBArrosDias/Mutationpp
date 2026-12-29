@@ -88,7 +88,9 @@ template <> struct RateSelector<__TYPE__> {\
     typedef __REVERSE__ ReverseGroup;\
 };
 
-// Default rate law groups for non (kf(T), kb(T)) reaction types
+// Default rate law groups for non (kf(T), kb(T)) reaction types.  A reaction by
+// electron impact (_E) has an electron on both sides, so both of its directions
+// follow the electron temperature.
 SELECT_RATE_LAWS(ASSOCIATIVE_IONIZATION,     ArrheniusT,    ArrheniusTe)
 SELECT_RATE_LAWS(DISSOCIATIVE_RECOMBINATION, ArrheniusTe,   ArrheniusT)
 SELECT_RATE_LAWS(ASSOCIATIVE_DETACHMENT,     ArrheniusT,    ArrheniusTe)
@@ -97,8 +99,8 @@ SELECT_RATE_LAWS(DISSOCIATION_E,             ArrheniusTe,   ArrheniusTe)
 SELECT_RATE_LAWS(RECOMBINATION_E,            ArrheniusTe,   ArrheniusTe)
 SELECT_RATE_LAWS(DISSOCIATION_M,             ArrheniusPark, ArrheniusT)
 SELECT_RATE_LAWS(RECOMBINATION_M,            ArrheniusT,    ArrheniusPark)
-SELECT_RATE_LAWS(IONIZATION_E,               ArrheniusTe,   ArrheniusT)
-SELECT_RATE_LAWS(ION_RECOMBINATION_E,        ArrheniusT,    ArrheniusTe)
+SELECT_RATE_LAWS(IONIZATION_E,               ArrheniusTe,   ArrheniusTe)
+SELECT_RATE_LAWS(ION_RECOMBINATION_E,        ArrheniusTe,   ArrheniusTe)
 SELECT_RATE_LAWS(IONIZATION_M,               ArrheniusT,    ArrheniusT)
 SELECT_RATE_LAWS(ION_RECOMBINATION_M,        ArrheniusT,    ArrheniusT)
 SELECT_RATE_LAWS(ELECTRONIC_ATTACHMENT_M,    ArrheniusTe,   ArrheniusT)
