@@ -66,10 +66,23 @@ Thermodynamics::Thermodynamics(
         e << "\nWas trying to load the thermodynamic database.";
         throw;
     }
-    if (!mp_thermodb->load(species_descriptor)) {
+
+    // A list without any species is refused.  The databases, and everything
+    // below, read the first species; RRHO does so while it loads.
+    const bool blank =
+        (species_descriptor.find_first_not_of(" \t\r\n") == string::npos);
+
+    if (!blank && !mp_thermodb->load(species_descriptor)) {
         throw InvalidInputError("species list", species_descriptor)
             << "Could not find all required species in the thermodynamic "
             << "database.";
+    }
+
+    if (blank || nSpecies() == 0) {
+        delete mp_thermodb;
+        throw InvalidInputError("species list", species_descriptor)
+            << "The species list is empty.  A mixture needs at least one "
+            << "species.";
     }
     
     // Store the species and element order information for easy access

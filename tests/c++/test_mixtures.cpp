@@ -25,6 +25,7 @@
 #include "TestMacros.h"
 
 #include <memory>
+#include <string>
 
 using namespace Catch;
 using namespace Mutation;
@@ -198,4 +199,45 @@ TEST_CASE("Loading Mars_19 mixture", "[loading][mixtures]")
 TEST_CASE("Loading tacot-air_35 mixture", "[loading][mixtures]")
 {
     checkLoadMixture("tacot-air_35", 35, 4, 0);
+}
+
+/**
+ * A mixture without any species ended the process: the constructor read the
+ * first species of an empty list.  It is now refused.
+ */
+TEST_CASE("A mixture without species is refused", "[loading][mixtures]")
+{
+    const TestDataFolder test_data_folder;
+
+    for (const char* model : {"ChemNonEq1T", "ChemNonEqTTv", "Equil"}) {
+        for (const char* database : {"RRHO", "NASA-9"}) {
+            // This pair is refused for its database before the list is read
+            if (std::string(model) == "ChemNonEqTTv" &&
+                std::string(database) == "NASA-9")
+                continue;
+            for (const char* list : {"", "   "}) {
+                INFO(model << ", " << database << ", list '" << list << "'");
+                MixtureOptions opts;
+                opts.setSpeciesDescriptor(list);
+                opts.setStateModel(model);
+                opts.setThermodynamicDatabase(database);
+                try {
+                    Mixture mix(opts);
+                    FAIL("a mixture without species was made");
+                } catch (const InvalidInputError& e) {
+                    CHECK(std::string(e.what()).find("is empty") !=
+                        std::string::npos);
+                }
+            }
+        }
+    }
+
+    // The mixture file without content, used above for the options
+    CHECK_THROWS_AS(Mixture("default"), InvalidInputError);
+
+    // One species is enough
+    MixtureOptions opts;
+    opts.setSpeciesDescriptor("N2");
+    Mixture mix(opts);
+    CHECK(mix.nSpecies() == 1);
 }
