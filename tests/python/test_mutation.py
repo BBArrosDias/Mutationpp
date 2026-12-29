@@ -767,3 +767,25 @@ def test_array_results_are_new_arrays_of_doubles():
     assert mix.getSTGibbsMass(3000.) == pytest.approx(
         mix.getGibbsMass(3000., mix.standardStateP()), rel=1e-12)
     assert g.shape == (11,)
+
+
+def test_list_that_changes_while_it_is_read_is_refused():
+    mix = make_mixture("air_5", "ChemNonEq1T")
+    values = []
+
+    class Shrinking:
+        def __float__(self):
+            del values[1:]
+            return 1.
+
+    values.extend([Shrinking(), 1., 1., 1., 1.])
+    with pytest.raises(TypeError, match="must be numbers"):
+        mix.convert_x_to_y(values)
+    assert len(values) == 1
+
+    class Number:
+        def __float__(self):
+            return 0.2
+
+    assert np.array_equal(mix.convert_x_to_y([Number()] * 5),
+                          mix.convert_x_to_y([0.2] * 5))

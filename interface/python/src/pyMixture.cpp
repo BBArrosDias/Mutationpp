@@ -5,8 +5,10 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/eigen/dense.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/vector.h>
 
+#include "pyArrays.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <sstream>
 #include <stdexcept>
@@ -14,19 +16,9 @@
 
 namespace py = nanobind;
 
-/**
- * Refuses an array argument that holds fewer numbers than the C++ function
- * reads from it.
- */
-static void pyNeedValues(
-    const std::vector<double>& values, std::size_t needed,
-    const char* function, const char* what)
-{
-    if (values.size() < needed)
-        throw py::value_error((std::string(function) + ": " + what +
-            " needs " + std::to_string(needed) + " values, " +
-            std::to_string(values.size()) + " given").c_str());
-}
+using pyarrays::NumberSequence;
+using pyarrays::Numbers;
+using pyarrays::Result;
 
 /**
  * How many numbers setState() reads from its first and second array.  The
@@ -184,7 +176,7 @@ void py_export_Mixture(py::module_ &m) {
 
       .def("setState",
            [](Mutation::Mixture &self,
-              std::vector<double> rho_i,
+              const NumberSequence& first,
               const double T,
               const int vars)
            {
@@ -193,7 +185,7 @@ void py_export_Mixture(py::module_ &m) {
                if (energy != 1)
                    throw py::value_error(
                        pyStateNeedsArrays(mass, energy).c_str());
-               pyNeedValues(rho_i, mass, "setState", "the first array");
+               const Numbers rho_i(first, mass, "setState", "the first array");
                self.setState(rho_i.data(),&T,vars);
            },
            "Sets the state of the mixture using the StateModel belonging to "
@@ -202,14 +194,15 @@ void py_export_Mixture(py::module_ &m) {
 
      .def("setState",
            [](Mutation::Mixture &self,
-              std::vector<double> rho_i,
-              std::vector<double> T,
+              const NumberSequence& first,
+              const NumberSequence& second,
               const int vars)
            {
                std::size_t mass, energy;
                pyStateValues(self, vars, mass, energy);
-               pyNeedValues(rho_i, mass, "setState", "the first array");
-               pyNeedValues(T, energy, "setState", "the second array");
+               const Numbers rho_i(first, mass, "setState", "the first array");
+               const Numbers T(
+                   second, energy, "setState", "the second array");
                self.setState(rho_i.data(),T.data(),vars);
            },
            "Sets the state of the mixture using the StateModel belonging to "
@@ -252,9 +245,9 @@ void py_export_Mixture(py::module_ &m) {
 
       .def(
           "mixtureMwMass",
-          [](const Mutation::Mixture &self, std::vector<double> y) {
-            pyNeedValues(y, self.nSpecies(), "mixtureMwMass",
-                         "the array of mass fractions");
+          [](const Mutation::Mixture &self, const NumberSequence& y_values) {
+            const Numbers y(y_values, self.nSpecies(),
+                "mixtureMwMass", "the array of mass fractions");
             return self.mixtureMwMass(y.data());
           },
           "Returns the average molecular weight of the mixture given the "
@@ -262,9 +255,9 @@ void py_export_Mixture(py::module_ &m) {
 
       .def(
           "mixtureMwMole",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "mixtureMwMole",
-                         "the array of mole fractions");
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "mixtureMwMole", "the array of mole fractions");
             return self.mixtureMwMole(x.data());
           },
           "Returns the average molecular weight of the mixture given the "
@@ -310,10 +303,10 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "getComposition_mass",
           [](Mutation::Mixture &self, std::string mixture_composition) {
-            Eigen::ArrayXd x_e = Eigen::ArrayXd::Zero(self.nElements());
+            Result x_e(self.nElements());
             self.getComposition(mixture_composition, x_e.data(),
                                 Mutation::Thermodynamics::Composition::MASS);
-            return x_e;
+            return x_e.array();
           },
           "Gets the element mass fractions associated with a named composition "
           "in the mixture.")
@@ -321,10 +314,10 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "getComposition_mole",
           [](Mutation::Mixture &self, std::string mixture_composition) {
-            Eigen::ArrayXd x_e = Eigen::ArrayXd::Zero(self.nElements());
+            Result x_e(self.nElements());
             self.getComposition(mixture_composition, x_e.data(),
                                 Mutation::Thermodynamics::Composition::MOLE);
-            return x_e;
+            return x_e.array();
           },
           "Gets the element mole fractions associated with a named composition "
           "in the mixture.")
@@ -343,9 +336,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "pressure",
           [](const Mutation::Mixture &self, const double T, const double P,
-             const std::vector<double> Y) {
-            pyNeedValues(Y, self.nGas(), "pressure",
-                         "the array of mass fractions");
+             const NumberSequence& Y_values) {
+            const Numbers Y(Y_values, self.nGas(),
+                "pressure", "the array of mass fractions");
             return self.pressure(T, P, Y.data());
           },
           "Returns the pressure of the mixture in Pa given the mixture "
@@ -354,9 +347,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "density",
           [](const Mutation::Mixture &self, const double T, const double P,
-             const std::vector<double> X) {
-            pyNeedValues(X, self.nSpecies(), "density",
-                         "the array of mole fractions");
+             const NumberSequence& X_values) {
+            const Numbers X(X_values, self.nSpecies(),
+                "density", "the array of mole fractions");
             return self.density(T, P, X.data());
           },
           "Returns the density of the mixture in kg/m^3 given the mixture "
@@ -370,18 +363,18 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "densities",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd rho_i(self.nSpecies());
+            Result rho_i(self.nSpecies());
             self.densities(rho_i.data());
-            return rho_i;
+            return rho_i.array();
           },
           "Returns the current species densities.")
 
       .def(
           "speciesCpOverR",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd cp_i(self.nSpecies());
+            Result cp_i(self.nSpecies());
             self.speciesCpOverR(cp_i.data());
-            return cp_i;
+            return cp_i.array();
           },
           "Returns the unitless vector of species specific heats at constant "
           "pressure \f$ C_{p,i} / R_u \f$.")
@@ -389,9 +382,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "speciesCpOverR",
           [](const Mutation::Mixture &self, const double T) {
-            Eigen::ArrayXd cp_i(self.nSpecies());
+            Result cp_i(self.nSpecies());
             self.speciesCpOverR(T, cp_i.data());
-            return cp_i;
+            return cp_i.array();
           },
           "Returns the unitless vector of species specific heats at constant "
           "pressure "
@@ -447,16 +440,18 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "X",
           [](const Mutation::Mixture &self) {
-            Eigen::Map<const Eigen::ArrayXd> x(self.X(), self.nSpecies());
-            return Eigen::ArrayXd(x);
+            Result x(self.nSpecies());
+            std::copy(self.X(), self.X() + self.nSpecies(), x.data());
+            return x.array();
           },
           "Returns the current species mole fractions.")
 
       .def(
           "Y",
           [](const Mutation::Mixture &self) {
-            Eigen::Map<const Eigen::ArrayXd> y(self.Y(), self.nSpecies());
-            return Eigen::ArrayXd(y);
+            Result y(self.nSpecies());
+            std::copy(self.Y(), self.Y() + self.nSpecies(), y.data());
+            return y.array();
           },
           "Returns the current species mass fractions.")
 
@@ -487,10 +482,10 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "equilibriumComposition",
           [](const Mutation::Mixture &self, double T, double P) {
-            Eigen::ArrayXd x(self.nSpecies());
+            Result x(self.nSpecies());
             if (self.equilibriumComposition(T, P, x.data()).first < 0)
                 throw pyNoEquilibrium(T, P);
-            return x;
+            return x.array();
           },
           "Computes the equilibrium composition of the mixture at the given "
           "fixed"
@@ -499,14 +494,14 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "equilibriumComposition",
           [](const Mutation::Mixture &self, double T, double P,
-             std::vector<double> xe) {
-            pyNeedValues(xe, self.nElements(), "equilibriumComposition",
-                         "the array of element fractions");
-            Eigen::ArrayXd x(self.nSpecies());
+             const NumberSequence& xe_values) {
+            const Numbers xe(xe_values, self.nElements(),
+                "equilibriumComposition", "the array of element fractions");
+            Result x(self.nSpecies());
             if (self.equilibriumComposition(
                     T, P, xe.data(), x.data()).first < 0)
                 throw pyNoEquilibrium(T, P);
-            return x;
+            return x.array();
           },
           "Computes the equilibrium composition of the mixture at the given "
           "fixed"
@@ -524,9 +519,9 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "speciesHOverRT",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd h_i(self.nSpecies());
+            Result h_i(self.nSpecies());
             self.speciesHOverRT(h_i.data());
-            return h_i;
+            return h_i.array();
           },
           "Computes the unitless species enthalpies and can optionally fill vectors"
           "for each energy mode.")
@@ -534,9 +529,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "speciesHOverRT",
           [](const Mutation::Mixture &self, double T) {
-            Eigen::ArrayXd h_i(self.nSpecies());
+            Result h_i(self.nSpecies());
             self.speciesHOverRT(T, h_i.data());
-            return h_i;
+            return h_i.array();
           },
           "Returns the unitless vector of species enthalpies \f$ H_i / R_u T "
           "\f$.")
@@ -581,89 +576,97 @@ void py_export_Mixture(py::module_ &m) {
 
       .def(
           "convert_rho_to_y",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_rho_to_y", "the array");
-            Eigen::ArrayXd y(self.nSpecies());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_rho_to_y", "the array");
+            Result y(self.nSpecies());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::RHO_TO_Y>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species densities to mass fraction.")
 
       .def(
           "convert_rho_to_x",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_rho_to_x", "the array");
-            Eigen::ArrayXd y(self.nSpecies());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_rho_to_x", "the array");
+            Result y(self.nSpecies());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::RHO_TO_X>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species densities to mole fraction.")
 
       .def(
           "convert_y_to_x",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_y_to_x", "the array");
-            Eigen::ArrayXd y(self.nSpecies());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_y_to_x", "the array");
+            Result y(self.nSpecies());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::Y_TO_X>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species mass to mole fraction.")
 
       .def(
           "convert_x_to_y",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_x_to_y", "the array");
-            Eigen::ArrayXd y(self.nSpecies());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_x_to_y", "the array");
+            Result y(self.nSpecies());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::X_TO_Y>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species mole to mass fraction.")
 
       .def(
           "convert_x_to_xe",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_x_to_xe", "the array");
-            Eigen::ArrayXd y(self.nElements());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_x_to_xe", "the array");
+            Result y(self.nElements());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::X_TO_XE>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species mole to elemental mole fraction.")
 
       .def(
           "convert_y_to_ye",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nSpecies(), "convert_y_to_ye", "the array");
-            Eigen::ArrayXd y(self.nElements());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nSpecies(),
+                "convert_y_to_ye", "the array");
+            Result y(self.nElements());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::Y_TO_YE>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts species mass to elemental mass fraction.")
 
            .def(
           "convert_xe_to_ye",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nElements(), "convert_xe_to_ye", "the array");
-            Eigen::ArrayXd y(self.nElements());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nElements(),
+                "convert_xe_to_ye", "the array");
+            Result y(self.nElements());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::XE_TO_YE>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts elemental mole fraction to elemental mass fractions.")
 
       .def(
           "convert_ye_to_xe",
-          [](const Mutation::Mixture &self, std::vector<double> x) {
-            pyNeedValues(x, self.nElements(), "convert_ye_to_xe", "the array");
-            Eigen::ArrayXd y(self.nElements());
+          [](const Mutation::Mixture &self, const NumberSequence& x_values) {
+            const Numbers x(x_values, self.nElements(),
+                "convert_ye_to_xe", "the array");
+            Result y(self.nElements());
             self.Mutation::Mixture::Thermodynamics::convert<
                 Mutation::Thermodynamics::YE_TO_XE>(x.data(), y.data());
-            return y;
+            return y.array();
           },
           "Converts elemental mass fraction to elemental mole fractions.")
 
@@ -674,9 +677,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "dXidT",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nSpecies());
+            Result value(self.nSpecies());
             self.Mutation::Mixture::dXidT(value.data());
-            return value;
+            return value.array();
           },
           "Returns the derivative of mole fraction w.t.r temperature for the "
           "given equilibrium mixture."
@@ -685,9 +688,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "dXidP",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nSpecies());
+            Result value(self.nSpecies());
             self.Mutation::Mixture::dXidP(value.data());
-            return value;
+            return value.array();
           },
           "Returns the species derivatives of mole fraction w.r.t. pressure "
           "for the"
@@ -701,9 +704,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "forwardRateCoefficients",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nReactions());
+            Result value(self.nReactions());
             self.Mutation::Mixture::forwardRateCoefficients(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector kf with the forward rate coefficients \f$ k_{f,j} "
           "\f$"
@@ -714,9 +717,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "forwardRatesOfProgress",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nReactions());
+            Result value(self.nReactions());
             self.Mutation::Mixture::forwardRatesOfProgress(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector ropf with the forward rate of progress variables "
           "for each reaction.")
@@ -724,9 +727,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "backwardRateCoefficients",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nReactions());
+            Result value(self.nReactions());
             self.Mutation::Mixture::backwardRateCoefficients(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector kb with the backward rate coefficients for each "
           "reaction.")
@@ -734,9 +737,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "backwardRatesOfProgress",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nReactions());
+            Result value(self.nReactions());
             self.Mutation::Mixture::backwardRatesOfProgress(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector ropb with the backward rates of progress variables "
           "for each reaction.")
@@ -744,9 +747,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "netRatesOfProgress",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nReactions());
+            Result value(self.nReactions());
             self.Mutation::Mixture::netRatesOfProgress(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector rop with the net rates of progress for each "
           "reaction")
@@ -754,9 +757,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "netProductionRates",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd value(self.nSpecies());
+            Result value(self.nSpecies());
             self.Mutation::Mixture::netProductionRates(value.data());
-            return value;
+            return value.array();
           },
           "Fills the vector wdot with the net species production rates due to "
           "the chemical reactions.")
@@ -786,9 +789,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "frozenThermalConductivityVector",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd lambda_i(self.nEnergyEqns());
+            Result lambda_i(self.nEnergyEqns());
             self.frozenThermalConductivityVector(lambda_i.data());
-            return lambda_i;
+            return lambda_i.array();
           },
           "Returns the mixture thermal conductivity vector for a frozen "
           "mixture according to the state model.")
@@ -846,9 +849,9 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "heavyThermalDiffusionRatios",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd diff_i = Eigen::ArrayXd::Zero(self.nSpecies());
+            Result diff_i(self.nSpecies());
             self.heavyThermalDiffusionRatios(diff_i.data());
-            return diff_i;
+            return diff_i.array();
           },
           "Returns the heavy thermal diffusion ratios for each species.")
 
@@ -899,15 +902,14 @@ void py_export_Mixture(py::module_ &m) {
 
       .def(
           "stefanMaxwell",
-          [](Mutation::Mixture &self, std::vector<double> grad_x) {
-            pyNeedValues(grad_x, self.nGas(), "stefanMaxwell",
-                         "the array of driving forces");
-            Eigen::ArrayXd diff_velocities =
-                Eigen::ArrayXd::Zero(self.nSpecies());
+          [](Mutation::Mixture &self, const NumberSequence& grad_x_values) {
+            const Numbers grad_x(grad_x_values, self.nGas(),
+                "stefanMaxwell", "the array of driving forces");
+            Result diff_velocities(self.nSpecies());
             double electricField;
             self.stefanMaxwell(grad_x.data(), diff_velocities.data(),
                                electricField);
-            return py::make_tuple(diff_velocities, electricField);
+            return py::make_tuple(diff_velocities.array(), electricField);
           },
           "Computes the species diffusion velocities and ambipolar electric "
           "field"
@@ -917,18 +919,18 @@ void py_export_Mixture(py::module_ &m) {
       .def(
           "averageDiffusionCoeffs",
           [](Mutation::Mixture &self) {
-            Eigen::ArrayXd array = Eigen::ArrayXd::Zero(self.nSpecies());
+            Result array(self.nSpecies());
             self.averageDiffusionCoeffs(array.data());
-            return array;
+            return array.array();
           },
           "Returns the average diffusion coefficients.")
 
           .def(
           "getTemperatures",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd T_i(self.nEnergyEqns());
+            Result T_i(self.nEnergyEqns());
             self.getTemperatures(T_i.data());
-            return T_i;
+            return T_i.array();
           },
           "Fills temperature array with tempertures according to the used "
           "StateModel.")
@@ -936,9 +938,9 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "getEnergiesMass",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd e_i(self.nSpecies()*self.nEnergyEqns());
+            Result e_i(self.nSpecies()*self.nEnergyEqns());
             self.Mutation::Mixture::getEnergiesMass(e_i.data());
-            return e_i;
+            return e_i.array();
           },
           "Fills energy per mass array with energies according to the used "
           "StateModel (total + internal for each species).")
@@ -946,9 +948,9 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "getEnthalpiesMass",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd h_i(self.nSpecies()*self.nEnergyEqns());
+            Result h_i(self.nSpecies()*self.nEnergyEqns());
             self.Mutation::Mixture::getEnthalpiesMass(h_i.data());
-            return h_i;
+            return h_i.array();
           },
           "Fills enthalpy per mass array with enthalpy according to the used "
           "StateModel (total + internal for each species).")
@@ -956,9 +958,9 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "getCpsMass",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd cp_i(self.nSpecies()*self.nEnergyEqns());
+            Result cp_i(self.nSpecies()*self.nEnergyEqns());
             self.Mutation::Mixture::getCpsMass(cp_i.data());
-            return cp_i;
+            return cp_i.array();
           },
           "Fills the constant pressure specific heat according to the used "
           "StateModel")
@@ -966,9 +968,9 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "getCvsMass",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd cv_i(self.nSpecies()*self.nEnergyEqns());
+            Result cv_i(self.nSpecies()*self.nEnergyEqns());
             self.Mutation::Mixture::getCvsMass(cv_i.data());
-            return cv_i;
+            return cv_i.array();
           },
           "Fills the constant volume specific heat according to the used "
           "StateModel")
@@ -977,30 +979,34 @@ void py_export_Mixture(py::module_ &m) {
      .def(
           "getGibbsMass",
           [](const Mutation::Mixture &self) {
-            Eigen::ArrayXd gibbs_i(self.nSpecies());
+            Result gibbs_i(self.nSpecies());
             self.Mutation::Mixture::speciesGOverRT(gibbs_i.data());
-            gibbs_i *= self.T() * Mutation::RU/self.speciesMw();
-            return gibbs_i;
+            for (int i = 0; i < self.nSpecies(); ++i)
+                gibbs_i.data()[i] *=
+                    self.T() * Mutation::RU/self.speciesMw(i);
+            return gibbs_i.array();
           },
           "Return an array of gibbs free energy for each species per unit mass")
 
      .def(
           "getGibbsMass",
           [](const Mutation::Mixture &self, double T, double P) {
-            Eigen::ArrayXd gibbs_i(self.nSpecies());
+            Result gibbs_i(self.nSpecies());
             self.Mutation::Mixture::speciesGOverRT(T, P, gibbs_i.data());
-            gibbs_i *= T * Mutation::RU/self.speciesMw();
-            return gibbs_i;
+            for (int i = 0; i < self.nSpecies(); ++i)
+                gibbs_i.data()[i] *= T * Mutation::RU/self.speciesMw(i);
+            return gibbs_i.array();
           },
           "Return an array of gibbs free energy for each species per unit mass")
 
      .def(
           "getSTGibbsMass",
           [](const Mutation::Mixture &self, double T) {
-            Eigen::ArrayXd gibbs_i(self.nSpecies());
+            Result gibbs_i(self.nSpecies());
             self.Mutation::Mixture::speciesSTGOverRT(T, gibbs_i.data());
-            gibbs_i *= T * Mutation::RU/self.speciesMw();
-            return gibbs_i;
+            for (int i = 0; i < self.nSpecies(); ++i)
+                gibbs_i.data()[i] *= T * Mutation::RU/self.speciesMw(i);
+            return gibbs_i.array();
           },
           "Return an array of gibbs free energy for each species per unit mass at standard pressure")
 
