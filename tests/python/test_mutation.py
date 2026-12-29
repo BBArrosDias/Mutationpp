@@ -789,3 +789,45 @@ def test_list_that_changes_while_it_is_read_is_refused():
 
     assert np.array_equal(mix.convert_x_to_y([Number()] * 5),
                           mix.convert_x_to_y([0.2] * 5))
+
+
+def test_butlerBrokawThermalConductivity():
+    """The name returned the reactive conductivity.  The values are those of
+    the C++ function for air in equilibrium at one atmosphere (commit
+    6d710f9); the two conductivities are close but not the same."""
+    mix = make_mixture("air_5", "Equil")
+    for T, butler_brokaw, reactive in ((3000., 3.0225419518e-01,
+                                        3.0482523075e-01),
+                                       (6000., 1.7290903393e+00,
+                                        1.6494087097e+00)):
+        mix.equilibrate(T, 101325.)
+        assert mix.butlerBrokawThermalConductivity() == pytest.approx(
+            butler_brokaw, rel=1e-8)
+        assert mix.reactiveThermalConductivity() == pytest.approx(
+            reactive, rel=1e-8)
+        assert abs(butler_brokaw - reactive) < 0.06 * reactive
+
+
+def test_butlerBrokawThermalConductivity_needs_the_elements_as_gas_species():
+    """The formula forms every species from the elements.  The C++ function
+    does not check that they are gas species of the list and writes outside
+    its arrays without them."""
+    for species in ("NO N2 O2", "N O NO N2 O2 C(gr)"):
+        options = mpp.MixtureOptions()
+        options.setSpeciesDescriptor(species)
+        options.setThermodynamicDatabase("NASA-9")
+        options.setStateModel("Equil")
+        mix = mpp.Mixture(options)
+        mix.equilibrate(3000., 101325.)
+        with pytest.raises(ValueError, match="every element"):
+            mix.butlerBrokawThermalConductivity()
+        assert mix.reactiveThermalConductivity() > 0.
+
+    options = mpp.MixtureOptions()
+    options.setSpeciesDescriptor("N O NO N2 O2")
+    options.setThermodynamicDatabase("NASA-9")
+    options.setStateModel("Equil")
+    mix = mpp.Mixture(options)
+    mix.equilibrate(3000., 101325.)
+    assert mix.butlerBrokawThermalConductivity() == pytest.approx(
+        4.840247e-01, rel=1e-6)
