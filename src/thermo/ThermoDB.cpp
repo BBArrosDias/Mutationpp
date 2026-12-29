@@ -105,6 +105,15 @@ bool ThermoDB::load(const SpeciesListDescriptor& descriptor)
             std::cout << "  " << missing[i] << std::endl;
         return false;
     }
+
+    // A rule can select nothing, for instance when no species of the database
+    // has its elements.  Such a list is refused like a missing species: a
+    // concrete class may read the first species while it loads its data.
+    if (m_species.empty()) {
+        std::cout << "No species of the database matches the species list!"
+                  << std::endl;
+        return false;
+    }
     
     // Finally fill our elements vector with only the elements that are required
     // for the species list

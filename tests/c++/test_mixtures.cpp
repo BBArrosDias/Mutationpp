@@ -241,3 +241,58 @@ TEST_CASE("A mixture without species is refused", "[loading][mixtures]")
     Mixture mix(opts);
     CHECK(mix.nSpecies() == 1);
 }
+
+/**
+ * A rule such as {gases with Zz} selects nothing when the database holds no
+ * species of those elements.  With the RRHO databases this ended the process:
+ * they read the first species while they load their data.  Every database now
+ * refuses the list, and the error of the mixture names it.
+ */
+TEST_CASE("A species rule that selects nothing is refused",
+    "[loading][mixtures]")
+{
+    typedef Utilities::Config::Factory<Thermodynamics::ThermoDB> Databases;
+
+    for (const char* database : {"RRHO", "RRHO-Direct", "RRHO-Hermite",
+                                 "NASA-7", "NASA-9", "NASA-9-New"}) {
+        std::unique_ptr<Thermodynamics::ThermoDB> db(
+            Databases::create(database, 0));
+
+        // There is no element Zz, and no database has liquid or solid helium
+        for (const char* rule : {"{gases with Zz}", "{condensed with He}"}) {
+            INFO(database << ", " << rule);
+            CHECK_FALSE(db->load(std::string(rule)));
+            CHECK(db->species().empty());
+            CHECK(db->elements().empty());
+
+            MixtureOptions opts;
+            opts.setSpeciesDescriptor(rule);
+            opts.setThermodynamicDatabase(database);
+            try {
+                Mixture mix(opts);
+                FAIL("a mixture without species was made");
+            } catch (const InvalidInputError& e) {
+                CHECK(std::string(e.what()).find(rule) != std::string::npos);
+            }
+        }
+
+        // The database can be used after a refusal.  A species given by name
+        // stays when the rule beside it selects nothing.
+        INFO(database);
+        REQUIRE(db->load(std::string("N2 {gases with Zz}")));
+        REQUIRE(db->species().size() == 1);
+        CHECK(db->species()[0].name() == "N2");
+        REQUIRE(db->elements().size() == 1);
+        CHECK(db->elements()[0].name() == "N");
+
+        // A rule that selects species is not affected
+        db.reset(Databases::create(database, 0));
+        REQUIRE(db->load(std::string("{gases with N}")));
+        CHECK(db->species().size() >= 2);
+        for (const Thermodynamics::Species& species : db->species()) {
+            INFO(species.name());
+            CHECK(species.phase() == Thermodynamics::GAS);
+            CHECK(species.nAtoms("N") == species.nAtoms());
+        }
+    }
+}
