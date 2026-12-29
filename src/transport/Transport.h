@@ -327,10 +327,16 @@ public:
      * equations and the supplied modified driving forces
      *
      * \f[ d^{'}_i = \frac{\nabla p_i}{n k_B T_h} - \frac{y_i p}{n k_B T_h}
-     *     \nabla \ln p + k^h_{Ti} \nabla \ln T_h + k^e_{Ti} \frac{T_h}{T_e}
+     *     \nabla \ln p + k^h_{Ti} \nabla \ln T_h + k^e_{Ti} \frac{T_i}{T_e}
      *     \nabla \ln T_e \f]
      *
-     * @todo Check that this is correct for thermal nonequilibrium.
+     * where \f$ T_i \f$ is \f$ T_e \f$ for the electron and \f$ T_h \f$ for
+     * every other species, and \f$ p_i = n_i k_B T_i \f$.  The heavy
+     * temperature is in the denominator for every species, the electron
+     * included.  The forces sum to zero.  The terms with \f$ k_{Ti} \f$ are
+     * thermal diffusion and may be left out.  The gradient of the mole
+     * fraction is the same force only if the two temperatures are equal and
+     * the pressure is uniform.
      *
      * Both overloads return zero velocity by convention for exactly absent
      * charged species. A finite velocity multiplied by zero density cannot
@@ -350,8 +356,10 @@ public:
      * equations and the supplied modified driving forces
      *
      * \f[ d^{'}_i = \frac{\nabla p_i}{n k_B T_h} - \frac{y_i p}{n k_B T_h}
-     *     \nabla \ln p + k^h_{Ti} \nabla \ln T_h + k^e_{Ti} \frac{T_h}{T_e}
+     *     \nabla \ln p + k^h_{Ti} \nabla \ln T_h + k^e_{Ti} \frac{T_i}{T_e}
      *     \nabla \ln T_e \f]
+     *
+     * which the function above explains.
      *
      * @param Th   - heavy particle translational temperature
      * @param Te   - free electron translational temperature

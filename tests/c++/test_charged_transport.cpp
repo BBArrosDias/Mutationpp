@@ -544,3 +544,174 @@ TEST_CASE("Butler-Brokaw conductivity needs every element among the gas species"
     mix.equilibrate(3000.0, ONEATM);
     CHECK(mix.butlerBrokawThermalConductivity() == 0.0);
 }
+
+/**
+ * With two temperatures the driving force of species i is
+ * d_i = (grad p_i - Y_i grad p)/(n k Th), where p_i = n_i k Th for a heavy
+ * species and p_e = n_e k Te.  The momentum balance of species i reads
+ *
+ *   sum_j F_ij (V_j - V_i) = d_i - kappa_i E,
+ *   F_ij = X_i X_j/D_ij,  F_ej = (Te/Th) X_e X_j/D_ej,
+ *   kappa_i = (X_i q_i - Y_i sum_j X_j q_j)/(k Th).
+ *
+ * The friction depends on the difference of the velocities alone, whatever
+ * the two temperatures are.  The library returns E with the opposite sign.
+ */
+TEST_CASE("Stefan Maxwell keeps the momentum balance with two temperatures",
+          "[transport][electrons]")
+{
+    MixtureOptions opts("air_11");
+    opts.setStateModel("ChemNonEqTTv");
+    Mixture air(opts);
+    const int n = air.nSpecies(), e = air.speciesIndex("e-");
+    REQUIRE(e == 0);
+    Eigen::VectorXd ions = Eigen::VectorXd::Zero(n), neutrals = ions, mw(n), q(n);
+    ions[air.speciesIndex("N+")] = .4;
+    ions[air.speciesIndex("O+")] = .3;
+    ions[air.speciesIndex("NO+")] = .2;
+    ions[air.speciesIndex("N2+")] = .06;
+    ions[air.speciesIndex("O2+")] = .04;
+    neutrals[air.speciesIndex("N")] = .4;
+    neutrals[air.speciesIndex("O")] = .2;
+    neutrals[air.speciesIndex("NO")] = .03;
+    neutrals[air.speciesIndex("N2")] = .35;
+    neutrals[air.speciesIndex("O2")] = .02;
+    for (int i = 0; i < n; ++i) {
+        mw[i] = air.speciesMw(i);
+        q[i] = air.speciesCharge(i);
+    }
+
+    const double p = 5000.; // Pa
+    for (double f : {1.e-6, 1.e-3, .05, .3}) {
+        for (double Th : {4000., 12000.}) {
+            for (double Te : {4000., 7000., 12000.}) {
+                INFO("X_e " << f << ", Th " << Th << " K, Te " << Te << " K");
+                Eigen::VectorXd x = f*ions + (1.-2.*f)*neutrals;
+                x[e] = f;
+                const double nd = p/(KB*(Th + f*(Te-Th)));
+                Eigen::VectorXd rho = nd/NA*x.cwiseProduct(mw), v(n);
+                const Eigen::VectorXd y = rho/rho.sum();
+                double T[2] = {Th, Te}, field;
+                air.setState(rho.data(), T, 1);
+
+                // Friction of each pair
+                const Eigen::ArrayXd nDei = air.collisionDB().nDei();
+                const Eigen::ArrayXd nDij = air.collisionDB().nDij();
+                Eigen::MatrixXd F = Eigen::MatrixXd::Zero(n, n);
+                for (int j = 1; j < n; ++j)
+                    F(0,j) = F(j,0) = Te/Th*x[0]*x[j]*nd/nDei[j];
+                for (int i = 1, k = 1; i < n; ++i, ++k)
+                    for (int j = i+1; j < n; ++j, ++k)
+                        F(i,j) = F(j,i) = x[i]*x[j]*nd/nDij[k];
+                const Eigen::VectorXd kappa =
+                    (x.cwiseProduct(q) - y*x.dot(q))/(KB*Th);
+
+                // Each species has a gradient of its own; the major neutral
+                // species closes the sum
+                Eigen::VectorXd drive(n);
+                for (int i = 0; i < n; ++i)
+                    drive[i] = x[i]*(i == e ? Te/Th : 1.)*(10.*(i%4) - 13.);
+                const int major = air.speciesIndex("N");
+                drive[major] -= drive.sum();
+                air.stefanMaxwell(drive.data(), v.data(), field);
+                for (int i = 0; i < n; ++i) {
+                    INFO(air.speciesName(i));
+                    double friction = 0., size = std::abs(drive[i]) +
+                        std::abs(kappa[i]*field);
+                    for (int j = 0; j < n; ++j) {
+                        friction += F(i,j)*(v[j]-v[i]);
+                        size += std::abs(F(i,j)*(v[j]-v[i]));
+                    }
+                    CHECK(std::abs(friction - drive[i] - kappa[i]*field) <
+                        1.e-9*size);
+                }
+                CHECK(std::abs(y.dot(v)) < 1.e-12*y.dot(v.cwiseAbs()));
+
+                // The batch gives the same numbers
+                Eigen::VectorXd batch(n);
+                double batch_field;
+                air.stefanMaxwellBatch(
+                    1, drive.data(), batch.data(), &batch_field);
+                CHECK((batch-v).norm() < 1.e-12*v.norm());
+                CHECK(std::abs(batch_field-field) < 1.e-12*std::abs(field));
+
+                // Gas at rest under gravity g: grad p_i = -rho_i g + n_i q_i E.
+                // Every species has its own scale height, none may move, and
+                // the field keeps the gas neutral.
+                const double g = 1.e6; // m/s^2
+                Eigen::VectorXd temperature = Eigen::VectorXd::Constant(n, Th);
+                temperature[e] = Te;
+                const double rest =
+                    g/NA*(q.array()*x.array()*mw.array()/temperature.array()).sum()
+                    / (q.array().square()*x.array()/temperature.array()).sum();
+                const Eigen::VectorXd dp =
+                    nd*(x.cwiseProduct(q)*rest - x.cwiseProduct(mw)*g/NA);
+                const double scale = v.cwiseAbs().maxCoeff()
+                    / drive.cwiseAbs().maxCoeff();
+                drive = (dp - y*dp.sum())/(nd*KB*Th);
+                air.stefanMaxwell(drive.data(), v.data(), field);
+                CHECK(v.cwiseAbs().maxCoeff() <
+                    1.e-9*scale*drive.cwiseAbs().maxCoeff());
+                CHECK(std::abs(field+rest) < 1.e-9*std::abs(rest));
+            }
+        }
+    }
+}
+
+/**
+ * One ion, its electron and one neutral gas at uniform temperatures and
+ * pressure.  Without a current the ion and the electron move together, and the
+ * sum of their two balances has no field and no friction between them.  In a
+ * weakly ionized gas the ion flux is 1 + Te/Th times the ion's own diffusion.
+ */
+TEST_CASE("Ambipolar diffusion with two temperatures",
+          "[transport][electrons]")
+{
+    MixtureOptions opts;
+    opts.setStateModel("ChemNonEqTTv");
+    opts.setThermodynamicDatabase("RRHO");
+    opts.setSpeciesDescriptor("e- N2+ N2");
+    Mixture gas(opts);
+    const double p = 1000., gradient = -.1; // Pa, 1/m
+    for (double f : {1.e-8, 1.e-3, .1, .4}) {
+        for (double Th : {3000., 10000.}) {
+            for (double Te : {1500., 3000., 9000., 20000.}) {
+                INFO("X_ion " << f << ", Th " << Th << " K, Te " << Te << " K");
+                const double ratio = Te/Th, theta = 1. + f*(ratio-1.);
+                const double nd = p/(KB*Th*theta);
+                double rho[3], T[2] = {Th, Te}, d[3], v[3], field;
+                const double x[3] = {f, f, 1.-2.*f};
+                for (int i = 0; i < 3; ++i)
+                    rho[i] = x[i]*gas.speciesMw(i)*nd/NA;
+                gas.setState(rho, T, 1);
+
+                // p_i/p is X_i/theta, and X_e Te/Th/theta for the electron
+                d[1] = gradient/theta;
+                d[0] = ratio*d[1];
+                d[2] = -(d[0]+d[1]);
+                gas.stefanMaxwell(d, v, field);
+
+                // The order of the pairs in nDij is 11, 12, 22
+                const double Di = gas.collisionDB().nDij()[1]/nd;
+                const double De = gas.collisionDB().nDei()[2]/nd;
+                const double yn = rho[2]/(rho[0]+rho[1]+rho[2]);
+                const double velocity = -yn*(1.+ratio)*d[1] /
+                    (f*x[2]*(1./Di+ratio/De));
+                CHECK(std::abs(v[0]-velocity) < 1.e-9*std::abs(velocity));
+                CHECK(std::abs(v[1]-velocity) < 1.e-9*std::abs(velocity));
+
+                // Balance of the electron.  The field has the opposite sign.
+                const double drag = ratio*f*x[2]/De*(v[2]-v[0]);
+                const double balance = (drag-d[0])*KB*Th/(f*QE);
+                CHECK(std::abs(field+balance) < 1.e-9*std::abs(balance));
+
+                if (f == 1.e-8) {
+                    const double own = -Di*gradient/f;
+                    const double electrons = (Di/Th)/(De/Te);
+                    CHECK(std::abs(v[1]*(1.+electrons)/own/(1.+ratio)-1.) <
+                        1.e-7);
+                }
+            }
+        }
+    }
+}
