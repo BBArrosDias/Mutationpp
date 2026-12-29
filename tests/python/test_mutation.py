@@ -416,4 +416,354 @@ def test_C0():
     assert mixture.C0() == pytest.approx(299792458.0)     
     
 def test_ONEATM():
-    assert mixture.ONEATM() == pytest.approx(101325.0)                               
+    assert mixture.ONEATM() == pytest.approx(101325.0)
+
+
+#
+# Arrays given to the module and arrays that it returns
+#
+
+def make_mixture(mixture, state_model):
+    """A mixture of the data directory, or the species named after 'only '."""
+    if mixture.startswith("only "):
+        options = mpp.MixtureOptions()
+        options.setSpeciesDescriptor(mixture[5:])
+    else:
+        options = mpp.MixtureOptions(mixture)
+    options.setStateModel(state_model)
+    return mpp.Mixture(options)
+
+
+def state_arrays(mix, state_model, variables):
+    """The two arrays that setState() reads for this state model and choice
+    of variables, taken from the state the mixture is in."""
+    rho = mix.density()
+    rho_i = list(mix.densities())
+    if state_model == "Equil":
+        return [
+            ([rho], [rho * mix.mixtureEnergyMass()]),
+            ([mix.P()], [mix.T()]),
+            (list(mix.convert_x_to_xe(mix.X())), [mix.P(), mix.T()])
+        ][variables]
+    if state_model == "ChemNonEq1T":
+        return [
+            (rho_i, [rho * mix.mixtureEnergyMass()]),
+            (rho_i, [mix.T()]),
+            (list(mix.Y()), [mix.P(), mix.T()])
+        ][variables]
+    # ChemNonEqTTv: the energies of the species, then their internal parts
+    internal = mix.getEnergiesMass()[mix.nSpecies():]
+    return [
+        (rho_i, [rho * mix.mixtureEnergyMass(), float(np.dot(rho_i, internal))]),
+        (rho_i, [mix.T(), mix.Tv()]),
+        (list(mix.Y()), [mix.P(), mix.T(), mix.Tv()])
+    ][variables]
+
+
+# Mixture, state model, and for the variable choices 0, 1 and 2 how many
+# values setState() reads from its first and its second array
+STATE_SIZES = [
+    ("air_5", "Equil", [(1, 1), (1, 1), (2, 2)]),
+    ("air_5", "ChemNonEq1T", [(5, 1), (5, 1), (5, 2)]),
+    ("air_5", "ChemNonEqTTv", [(5, 2), (5, 2), (5, 3)]),
+    # One species made of two elements
+    ("only CO2", "Equil", [(1, 1), (1, 1), (2, 2)]),
+    ("only CO2", "ChemNonEq1T", [(1, 1), (1, 1), (1, 2)]),
+    ("only CO2", "ChemNonEqTTv", [(1, 2), (1, 2), (1, 3)])
+]
+
+
+@pytest.mark.parametrize("mixture_name, state_model, sizes", STATE_SIZES)
+@pytest.mark.parametrize("variables", [0, 1, 2])
+def test_setState_reads_what_the_state_model_reads(
+        mixture_name, state_model, sizes, variables):
+    mix = make_mixture(mixture_name, state_model)
+    mix.equilibrate(3000., 20000.)
+    mass, energy = state_arrays(mix, state_model, variables)
+    assert (len(mass), len(energy)) == sizes[variables]
+
+    # The arrays of that length bring the same state back
+    mix.equilibrate(1000., 5000.)
+    mix.setState(mass, energy, variables)
+    assert mix.T() == pytest.approx(3000., rel=1e-6)
+    assert mix.P() == pytest.approx(20000., rel=1e-6)
+
+    # One value too few in either array is refused and the state stays
+    mix.equilibrate(1000., 5000.)
+    with pytest.raises(ValueError, match="first array needs"):
+        mix.setState(mass[:-1], energy, variables)
+    with pytest.raises(ValueError, match="second array needs"):
+        mix.setState(mass, energy[:-1], variables)
+    with pytest.raises(ValueError, match="first array needs"):
+        mix.setState(tuple(mass[:-1]), tuple(energy), variables)
+    with pytest.raises(ValueError, match="second array needs"):
+        mix.setState(tuple(mass), tuple(energy[:-1]), variables)
+    if len(mass) > 2:
+        with pytest.raises(ValueError, match="first array needs"):
+            mix.setState(np.array(mass[:-1]), energy, variables)
+    assert mix.T() == 1000.
+    assert mix.P() == pytest.approx(5000.)
+
+
+@pytest.mark.parametrize("mixture_name, state_model, sizes", STATE_SIZES)
+@pytest.mark.parametrize("variables", [0, 1, 2])
+def test_setState_takes_numbers_only_where_one_value_is_read(
+        mixture_name, state_model, sizes, variables):
+    mix = make_mixture(mixture_name, state_model)
+    mix.equilibrate(3000., 20000.)
+    mass, energy = state_arrays(mix, state_model, variables)
+    mix.equilibrate(1000., 5000.)
+
+    if sizes[variables][1] == 1:
+        mix.setState(mass, energy[0], variables)
+        assert mix.T() == pytest.approx(3000., rel=1e-6)
+    else:
+        with pytest.raises(ValueError, match="setState"):
+            mix.setState(mass, energy[0], variables)
+        assert mix.T() == 1000.
+
+    mix.equilibrate(1000., 5000.)
+    if sizes[variables] == (1, 1):
+        mix.setState(mass[0], energy[0], variables)
+        assert mix.T() == pytest.approx(3000., rel=1e-6)
+    else:
+        with pytest.raises(ValueError, match="setState"):
+            mix.setState(mass[0], energy[0], variables)
+        assert mix.T() == 1000.
+
+
+@pytest.mark.parametrize("name", ["air_5", "air_11", "Mars_19"])
+def test_species_arrays_of_two_temperatures_hold_both_energies(name):
+    mix = make_mixture(name, "ChemNonEqTTv")
+    ns = mix.nSpecies()
+    assert mix.nEnergyEqns() == 2
+    mix.equilibrate(6000., 10000.)
+    mix.setState(mix.densities(), [6000., 4000.], 1)
+
+    for function in (mix.getEnergiesMass, mix.getEnthalpiesMass,
+                     mix.getCpsMass, mix.getCvsMass):
+        values = function()
+        assert values.shape == (2 * ns,)
+        assert np.all(np.isfinite(values))
+        # The same again: the call wrote inside its array
+        assert np.array_equal(function(), values)
+
+    # The first half is the energy of each species, and the mixture's energy
+    # is their sum weighted with the mass fractions
+    y = mix.Y()
+    energies = mix.getEnergiesMass()
+    assert np.dot(y, energies[:ns]) == pytest.approx(
+        mix.mixtureEnergyMass(), rel=1e-12)
+    enthalpies = mix.getEnthalpiesMass()
+    assert np.dot(y, enthalpies[:ns]) == pytest.approx(
+        mix.mixtureHMass(), rel=1e-12)
+
+    # One temperature: one value for each species
+    one = make_mixture(name, "ChemNonEq1T")
+    one.equilibrate(6000., 10000.)
+    assert one.getEnergiesMass().shape == (ns,)
+    assert one.getCpsMass().shape == (ns,)
+
+
+def test_array_arguments_shorter_than_read_are_refused():
+    mix = make_mixture("air_5", "ChemNonEq1T")
+    mix.equilibrate(3000., 20000.)
+    ns, ne = mix.nSpecies(), mix.nElements()
+    x = list(mix.X())
+    xe = list(mix.convert_x_to_xe(x))
+    assert (ns, ne) == (5, 2)
+
+    species_calls = [
+        mix.mixtureMwMass, mix.mixtureMwMole,
+        lambda a: mix.pressure(3000., 0.1, a),
+        lambda a: mix.density(3000., 20000., a),
+        mix.convert_rho_to_y, mix.convert_rho_to_x, mix.convert_y_to_x,
+        mix.convert_x_to_y, mix.convert_x_to_xe, mix.convert_y_to_ye,
+        mix.stefanMaxwell
+    ]
+    for call in species_calls:
+        call(x)
+        for short in (x[:-1], tuple(x[:-1]), np.array(x[:-1]), [], x[:1]):
+            with pytest.raises(ValueError, match="needs 5 values"):
+                call(short)
+
+    element_calls = [
+        mix.convert_xe_to_ye, mix.convert_ye_to_xe,
+        lambda a: mix.equilibriumComposition(3000., 20000., a)
+    ]
+    for call in element_calls:
+        call(xe)
+        for short in (xe[:-1], np.array(xe[:-1]), []):
+            with pytest.raises(ValueError, match="needs 2 values"):
+                call(short)
+
+
+def test_equilibriumComposition_reports_a_failed_solution():
+    mix = make_mixture("air_11", "Equil")
+    xe = [0., 0.79, 0.21]
+
+    for x in (mix.equilibriumComposition(3000., 101325.),
+              mix.equilibriumComposition(3000., 101325., xe)):
+        assert x.shape == (11,)
+        assert np.sum(x) == pytest.approx(1.)
+        assert np.all(x >= 0.)
+
+    # No equilibrium at a temperature or pressure that is not positive, nor
+    # for an element fraction that is not a number
+    with pytest.raises(RuntimeError, match="no equilibrium"):
+        mix.equilibriumComposition(-5., 101325.)
+    with pytest.raises(RuntimeError, match="no equilibrium"):
+        mix.equilibriumComposition(3000., 0.)
+    with pytest.raises(RuntimeError, match="no equilibrium"):
+        mix.equilibriumComposition(3000., 101325., [0., float("nan"), 0.21])
+
+    # The solver serves the next call
+    assert np.sum(mix.equilibriumComposition(3000., 101325.)) == pytest.approx(1.)
+
+
+def test_one_species_of_two_elements():
+    for state_model in ("Equil", "ChemNonEq1T"):
+        mix = make_mixture("only CO2", state_model)
+        assert (mix.nSpecies(), mix.nElements()) == (1, 2)
+        assert list(mix.equilibriumComposition(1000., 101325.)) == [1.]
+        assert list(mix.equilibriumComposition(
+            1000., 101325., [1. / 3., 2. / 3.])) == [1.]
+        with pytest.raises(ValueError, match="needs 2 values"):
+            mix.equilibriumComposition(1000., 101325., [1.])
+        assert list(mix.convert_x_to_xe([1.])) == pytest.approx(
+            [1. / 3., 2. / 3.])
+        mix.equilibrate(1000., 101325.)
+        assert mix.density() == pytest.approx(
+            101325. * mix.speciesMw(0) / (mix.RU() * 1000.))
+
+
+class OwnArray(np.ndarray):
+    """A class derived from numpy's array."""
+
+
+class Doubling(np.ndarray):
+    """A class derived from numpy's array whose items are twice the numbers
+    in its memory."""
+
+    def __getitem__(self, index):
+        return 2. * np.asarray(self)[index]
+
+
+def as_unaligned(values):
+    """The same doubles at an address that is not a multiple of eight."""
+    raw = bytearray(1) + bytearray(np.asarray(values, dtype=np.float64).tobytes())
+    return np.frombuffer(raw, dtype=np.float64, offset=1)
+
+
+def test_array_arguments_of_every_kind_give_the_same_values():
+    import array
+    mix = make_mixture("air_5", "ChemNonEq1T")
+    # Densities in kg/m^3 that a single-precision number holds exactly
+    rho = [0.25, 0.5, 0.125, 2., 1.]
+    doubled = np.repeat(np.array(rho), 2)
+    kinds = {
+        "list": rho,
+        "tuple": tuple(rho),
+        "numpy": np.array(rho),
+        "single precision": np.array(rho, dtype=np.float32),
+        "other byte order": np.array(rho).astype(">f8"),
+        "every second value": doubled[::2],
+        "reversed twice": np.array(rho[::-1])[::-1],
+        "not aligned": as_unaligned(rho),
+        "array module": array.array("d", rho),
+        "numpy numbers in a list": list(np.array(rho)),
+        "memory view": memoryview(np.array(rho)),
+        "derived class": np.array(rho).view(OwnArray),
+        "masked array with nothing masked": np.ma.array(rho),
+        "not writable": np.frombuffer(np.array(rho).tobytes())
+    }
+    assert not kinds["every second value"].flags["C_CONTIGUOUS"]
+    assert not kinds["not aligned"].flags["ALIGNED"]
+    assert not kinds["not writable"].flags["WRITEABLE"]
+
+    expected_y = mix.convert_rho_to_y(rho)
+    expected_mw = mix.mixtureMwMole(rho)
+    mix.setState(rho, 4000., 1)
+    expected_p = mix.P()
+    expected_rates = mix.netProductionRates()
+    assert np.sum(expected_y) == pytest.approx(1.)
+    assert np.any(expected_rates != 0.)
+
+    for kind, values in kinds.items():
+        assert np.array_equal(mix.convert_rho_to_y(values), expected_y), kind
+        assert mix.mixtureMwMole(values) == expected_mw, kind
+        mix.setState([1.] * 5, 300., 1)
+        mix.setState(values, 4000., 1)
+        assert mix.P() == expected_p, kind
+        assert np.array_equal(mix.netProductionRates(), expected_rates), kind
+        mix.setState([1.] * 5, 300., 1)
+        mix.setState(values, [4000.], 1)
+        assert mix.P() == expected_p, kind
+
+    # Whole numbers count as numbers
+    assert mix.mixtureMwMole([1, 2, 3, 4, 5]) == mix.mixtureMwMole(
+        [1., 2., 3., 4., 5.])
+    assert mix.mixtureMwMole(np.arange(1, 6)) == mix.mixtureMwMole(
+        [1., 2., 3., 4., 5.])
+    assert mix.mixtureMwMole(range(1, 6)) == mix.mixtureMwMole(
+        [1., 2., 3., 4., 5.])
+
+    # An array of a derived class is taken item by item, as the class gives
+    # them, not from its memory
+    doubling = np.array(rho).view(Doubling)
+    assert list(doubling) == [2. * value for value in rho]
+    assert mix.mixtureMwMole(doubling) == 2. * expected_mw
+
+
+def test_array_arguments_that_are_not_rows_of_numbers_are_refused():
+    mix = make_mixture("air_5", "ChemNonEq1T")
+    for wrong in (np.ones((2, 5)), "12345", b"12345", ["a"] * 5, [None] * 5,
+                  None, {1., 2., 3., 4., 5.}, (v for v in [1.] * 5)):
+        with pytest.raises(TypeError):
+            mix.convert_x_to_y(wrong)
+        with pytest.raises(TypeError):
+            mix.setState(wrong, 300., 1)
+    with pytest.raises(TypeError):
+        mix.convert_x_to_y(5)
+
+
+def test_array_results_are_new_arrays_of_doubles():
+    mix = make_mixture("air_11", "ChemNonEq1T")
+    mix.equilibrate(6000., 10000.)
+    results = [
+        mix.X(), mix.Y(), mix.densities(), mix.speciesCpOverR(),
+        mix.speciesHOverRT(), mix.speciesHOverRT(3000.),
+        mix.netProductionRates(), mix.forwardRateCoefficients(),
+        mix.netRatesOfProgress(), mix.getTemperatures(), mix.getEnergiesMass(),
+        mix.getGibbsMass(), mix.getGibbsMass(3000., 1000.),
+        mix.getSTGibbsMass(3000.), mix.heavyThermalDiffusionRatios(),
+        mix.averageDiffusionCoeffs(), mix.frozenThermalConductivityVector(),
+        mix.convert_x_to_y(mix.X()), mix.convert_x_to_xe(mix.X()),
+        mix.equilibriumComposition(6000., 10000.), mix.dXidT(), mix.dXidP(),
+        mix.getComposition_mole("air"),
+        mix.stefanMaxwell([0.] * 11)[0]
+    ]
+    for values in results:
+        assert isinstance(values, np.ndarray)
+        assert values.dtype == np.float64
+        assert values.ndim == 1
+        assert values.flags["WRITEABLE"]
+        assert np.all(np.isfinite(values))
+
+    assert mix.forwardRateCoefficients().shape == (mix.nReactions(),)
+    assert mix.getTemperatures().shape == (1,)
+    assert mix.getComposition_mole("air").shape == (mix.nElements(),)
+
+    # A result belongs to the caller: writing to it leaves the mixture alone
+    x = mix.X()
+    kept = x.copy()
+    x[:] = -1.
+    assert np.array_equal(mix.X(), kept)
+    assert mix.X() is not mix.X()
+
+    # The Gibbs energies per mass are those per mole over the molar masses
+    g = mix.getGibbsMass(3000., 1000.)
+    mix.setState(mix.densities(), 3000., 1)
+    assert mix.getSTGibbsMass(3000.) == pytest.approx(
+        mix.getGibbsMass(3000., mix.standardStateP()), rel=1e-12)
+    assert g.shape == (11,)
