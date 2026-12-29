@@ -396,3 +396,95 @@ TEST_CASE("Air 11 direct flux agrees with velocity at populated faces",
         }
     }
 }
+
+/*
+ * The same gas with and without its charged species.  Up to 2000 K the
+ * equilibrium mole fractions of the charged species stay below 2e-10, so the
+ * heat carried by reactions and by thermal diffusion cannot depend on them:
+ * the three conductivities of the two mixtures must agree to a part in a
+ * million of the frozen conductivity.  The temperatures cross the point where
+ * the charged fractions pass the 1e-16 that the thermal diffusion ratios take
+ * as the least amount of a species (700 to 1500 K, depending on the pressure).
+ */
+TEST_CASE("Equilibrium conductivity of a cold gas with ions equals the neutral gas's", "[transport][electrons]")
+{
+    const char* const gases[][2] = {
+        {"air_11", "N O NO N2 O2"},
+        {"Mars_19", "C N O C2 N2 O2 CN CO NO CO2"}
+    };
+
+    for (const auto& gas : gases) {
+        Mixture ionized(gas[0]);
+        MixtureOptions options(gas[0]);
+        options.setSpeciesDescriptor(gas[1]);
+        options.setMechanism("none");
+        Mixture neutral(options);
+        REQUIRE(ionized.hasElectrons());
+        REQUIRE_FALSE(neutral.hasElectrons());
+
+        for (double P : {10., 1000., 101325., 1.e6}) {       // Pa
+            for (double T = 200.; T < 2050.; T += 100.) {    // K
+                INFO(gas[0] << " at " << T << " K and " << P << " Pa");
+                ionized.equilibrate(T, P);
+                neutral.equilibrate(T, P);
+
+                double charged = 0.;
+                for (int i = 0; i < ionized.nSpecies(); ++i)
+                    if (ionized.speciesCharge(i) != 0.)
+                        charged = std::max(charged, ionized.X()[i]);
+                REQUIRE(charged < 2.e-10);
+
+                const double soret = ionized.soretThermalConductivity();
+                const double reactive = ionized.reactiveThermalConductivity();
+                const double total = ionized.equilibriumThermalConductivity();
+                REQUIRE(std::isfinite(soret));
+                REQUIRE(std::isfinite(reactive));
+                REQUIRE(std::isfinite(total));
+
+                // W/(m K)
+                const double scale = 1.e-6*neutral.frozenThermalConductivity();
+                CHECK(std::abs(soret -
+                    neutral.soretThermalConductivity()) < scale);
+                CHECK(std::abs(reactive -
+                    neutral.reactiveThermalConductivity()) < scale);
+                CHECK(std::abs(total -
+                    neutral.equilibriumThermalConductivity()) < scale);
+            }
+        }
+    }
+}
+
+/*
+ * Characterization.  Soret, reactive and equilibrium thermal conductivity in
+ * W/(m K) of the library as it was before the solve for mixtures with
+ * electrons changed (commit 4026765, Release, RRHO data of that commit):
+ * equilibrate(T, P), then the three calls, printed with 13 digits.  The cold
+ * rows are the ones that solve had made unbounded; the hot rows it had left
+ * alone.
+ */
+TEST_CASE("Equilibrium conductivities of gases with ions keep the values of the original library", "[transport][electrons]")
+{
+    struct Row { const char* gas; double T, soret, reactive, total; };
+    const double P = 1000.;  // Pa
+    const Row rows[] = {
+        {"air_11",    200.,  2.460978116781e-07,  3.865328238646e-06, 2.320378205138e-02},
+        {"air_11",    300.,  3.014070327137e-07, -5.747539852992e-08, 2.846954771945e-02},
+        {"air_11",   1000.,  3.822182793467e-07,  5.859058367451e-05, 7.497233663943e-02},
+        {"air_11",   2000., -2.710938919115e-04,  4.227627250074e-02, 1.718434886973e-01},
+        {"air_11",   6000., -2.254702340438e-02,  2.295822644982e+00, 2.710996406580e+00},
+        {"air_11",  12000.,  4.080343415817e-03,  2.811414142551e+00, 3.446697896945e+00},
+        {"Mars_19",   300.,  2.060384764335e-12, -2.137948643049e-06, 1.904194608804e-02},
+        {"Mars_19",  1500., -1.156255712468e-05,  9.284368776790e-03, 1.083672337156e-01},
+        {"Mars_19",  8000.,  2.435422197136e-03,  1.692191971260e+00, 2.288583018371e+00}
+    };
+
+    for (const Row& row : rows) {
+        INFO(row.gas << " at " << row.T << " K");
+        Mixture mix(row.gas);
+        mix.equilibrate(row.T, P);
+        const double scale = 1.e-10*row.total;
+        CHECK(std::abs(mix.soretThermalConductivity() - row.soret) < scale);
+        CHECK(std::abs(mix.reactiveThermalConductivity() - row.reactive) < scale);
+        CHECK(std::abs(mix.equilibriumThermalConductivity() - row.total) < scale);
+    }
+}

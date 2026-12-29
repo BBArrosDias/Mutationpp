@@ -535,9 +535,28 @@ public:
 private:
     explicit Transport(Mutation::Thermodynamics::Thermodynamics& thermo);
 
+    /**
+     * How the Stefan-Maxwell solve takes the mole fractions of a gas with
+     * electrons.  A gas without electrons is always solved with 1e-16 added to
+     * every species.
+     */
+    enum class TraceSpeciesPolicy {
+        /// As they are: only a species that is exactly absent is taken as
+        /// 1e-16, and the charge constraint has the fractions that are there.
+        /// For driving forces that vanish with the amount of a species.
+        ActualFractions,
+        /// 1e-16 is added to every species, in the friction and in the charge
+        /// constraint.  The thermal diffusion ratios are computed with at
+        /// least 1e-16 of every species, so driving forces that hold them need
+        /// the same floor: without it the velocity of a species that is
+        /// practically absent has no bound.
+        FloorEverySpecies
+    };
+
     template <class RHS>
     void solveStefanMaxwell(double Th, double Te, const double* drives,
-        double* velocities, double* fields, int order, int columns);
+        double* velocities, double* fields, int order, int columns,
+        TraceSpeciesPolicy policy);
 
     void updateEuckenDenominator();
 

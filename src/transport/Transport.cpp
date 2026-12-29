@@ -283,9 +283,12 @@ double Transport::reactiveThermalConductivity()
     for (int i = 0; i < m_thermo.nGas(); i++)
         mp_wrk1[i] += mp_wrk2[i] / m_thermo.T();
 
-    // Compute the diffusion velocities
+    // Compute the diffusion velocities.  The driving forces hold the thermal
+    // diffusion ratios, which are computed with at least 1e-16 of every
+    // species, so the velocities are solved with the same floor.
     double E;
-    stefanMaxwell(mp_wrk1, mp_wrk2, E);
+    solveStefanMaxwell<VectorXd>(m_thermo.T(), m_thermo.Te(), mp_wrk1, mp_wrk2,
+        &E, 1, 1, TraceSpeciesPolicy::FloorEverySpecies);
 
     // Unitless enthalpies
     m_thermo.speciesHOverRT(mp_wrk1);
@@ -392,9 +395,11 @@ double Transport::soretThermalConductivity()
     for (int i = 0; i < m_thermo.nGas(); i++)
         mp_wrk1[i] += mp_wrk2[i] / m_thermo.T();
 
-    // Compute the diffusion velocities
+    // Compute the diffusion velocities, with the floor of the thermal
+    // diffusion ratios (see reactiveThermalConductivity)
     double E;
-    stefanMaxwell(mp_wrk1, work.data(), E);
+    solveStefanMaxwell<VectorXd>(m_thermo.T(), m_thermo.Te(), mp_wrk1,
+        work.data(), &E, 1, 1, TraceSpeciesPolicy::FloorEverySpecies);
 
     double lambda = 0.0;
     for (int i = 0; i < m_thermo.nGas(); i++)
@@ -527,7 +532,8 @@ void Transport::stefanMaxwell(
 void Transport::stefanMaxwell(double Th, double Te,
     const double* const p_dp, double* const p_V, double& E, int order)
 {
-    solveStefanMaxwell<VectorXd>(Th, Te, p_dp, p_V, &E, order, 1);
+    solveStefanMaxwell<VectorXd>(Th, Te, p_dp, p_V, &E, order, 1,
+        TraceSpeciesPolicy::ActualFractions);
 }
 
 void Transport::stefanMaxwellBatch(int columns, const double* drives,
@@ -545,21 +551,29 @@ void Transport::stefanMaxwellBatch(int columns, const double* drives,
             throw Error("Stefan-Maxwell batch") << "Invalid driving force column " << j;
     }
     solveStefanMaxwell<MatrixXd>(m_thermo.T(), m_thermo.Te(),
-        drives, velocities, fields, 1, columns);
+        drives, velocities, fields, 1, columns,
+        TraceSpeciesPolicy::ActualFractions);
 }
 
 template <class RHS>
 void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
-    double* p_V, double* fields, int order, int columns)
+    double* p_V, double* fields, int order, int columns,
+    TraceSpeciesPolicy policy)
 {
     constexpr bool batch = RHS::ColsAtCompileTime != 1;
     const int ns = m_thermo.nGas();
     const int k  = ns - m_collisions.nHeavy();
     const double nd = m_thermo.numberDensity();
 
+    // True for a gas with electrons solved with the mole fractions as they
+    // are.  Otherwise every species gets the floor of 1e-16, the system is
+    // solved for the velocities themselves and no velocity is set to zero.
+    const bool actual =
+        k == 1 && policy == TraceSpeciesPolicy::ActualFractions;
+
     static thread_local ArrayXd X;
     X = Map<const ArrayXd>(m_thermo.X(), ns);
-    if (k == 1) {
+    if (actual) {
         for (int i = 0; i < ns; ++i)
             if (X[i] == 0.) X[i] = 1.e-16;
     } else {
@@ -592,17 +606,27 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
         G(0,0) *= Th/Te;
 
         // The small floor in binary friction must not create artificial
-        // charge carriers in neutral or weakly ionized cells.
-        Map<const ArrayXd> actual(m_thermo.X(), ns);
-        ArrayXd kappa = actual*(qi - Mi*(qi*actual).sum()/(Mi*actual).sum())/(KB*Th);
-        s = kappa.abs().maxCoeff();
-        if (s > 0.) {
-            G.row(ns).head(ns) = kappa;
-            G.col(ns).head(ns) = kappa;
+        // charge carriers in neutral or weakly ionized cells.  With the floor
+        // under every species the carriers of the constraint are the floored
+        // ones as well.
+        Map<const ArrayXd> carriers(actual ? m_thermo.X() : X.data(), ns);
+        ArrayXd kappa =
+            carriers*(qi - Mi*(qi*carriers).sum()/(Mi*carriers).sum())/(KB*Th);
+        if (!actual) {
+            s = kappa.matrix().norm();
+            G.row(ns).head(ns) = kappa / s;
+            G.col(ns).head(ns) = kappa / s;
             G(0,ns) *= Th/Te;
         } else {
-            // No current constraint remains. Select a zero electric field.
-            G(ns,ns) = 1.;
+            s = kappa.abs().maxCoeff();
+            if (s > 0.) {
+                G.row(ns).head(ns) = kappa;
+                G.col(ns).head(ns) = kappa;
+                G(0,ns) *= Th/Te;
+            } else {
+                // No current constraint remains. Select a zero electric field.
+                G(ns,ns) = 1.;
+            }
         }
 
         a = nDei.mean();
@@ -634,7 +658,7 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
 
     // Solve for X_i V_i in the charged system. Keeping the scaling independent
     // of the drives also preserves the current equation for a single driven ion.
-    if (k == 1) {
+    if (actual) {
         for (int i = 0; i < ns; ++i)
             G.col(i) /= X[i];
         if (s > 0.) {
@@ -647,7 +671,7 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
     if (batch && (!G.allFinite() || !b.allFinite()))
         throw Error("Stefan-Maxwell batch") << "Nonfinite system";
     RHS x;
-    if (k == 1) {
+    if (actual) {
         // Elimination preserves small couplings in undriven carrier rows.
         // Orthogonal mixing of large neutral drives into these rows can
         // swamp the field when the carrier population is extremely small.
@@ -661,13 +685,15 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
     const Map<const ArrayXd> massFractions(m_thermo.Y(), ns);
     for (int j = 0; j < columns; ++j) {
         Map<ArrayXd> v(x.col(j).data(), ns);
-        if (k == 1) {
+        if (actual) {
             v /= X;
             x(ns,j) = s > 0. ? x(ns,j)/s : 0.;
+        } else if (k == 1) {
+            x(ns,j) /= s;
         }
         v -= (v*massFractions).sum();
         // Apply the absent-carrier convention only after mass correction.
-        if (k == 1)
+        if (actual)
             for (int i = 0; i < ns; ++i)
                 if (m_thermo.X()[i] == 0. && m_thermo.speciesCharge(i) != 0.)
                     v[i] = 0.;
