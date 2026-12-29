@@ -202,9 +202,16 @@ const CollisionGroup& CollisionDB::group(const string& name)
         exit(1);
     }
 
-    // Manage the collision integrals
+    // Manage the collision integrals.  If the data of a pair is missing this
+    // throws.  The group is then taken out again: left in the list it would
+    // be found by the next call and used without its integrals.
     string kind = name.substr(0, name.length()-2);
-    new_group.manage(start, end, &CollisionPair::get, kind);
+    try {
+        new_group.manage(start, end, &CollisionPair::get, kind);
+    } catch (...) {
+        m_groups.erase(name);
+        throw;
+    }
 
     // Compute integrals and return the group
     return new_group.update(

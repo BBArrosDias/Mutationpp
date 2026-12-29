@@ -22,6 +22,8 @@
 #include "mutation++.h"
 #include <catch.hpp>
 #include <Eigen/Dense>
+#include <string>
+#include <vector>
 
 using namespace Mutation;
 using namespace Mutation::Thermodynamics;
@@ -493,4 +495,50 @@ TEST_CASE("Test warning collision integrals", "[transport]")
 
     // Check that indeed the value is given
     CHECK(Q11->compute(1000.0) == 10.0);
+}
+
+/**
+ * A gas whose collision data is missing reports the error at every transport
+ * call.  The first calls did, but each left a group of integrals in the
+ * database's list without its integrals, and a later call used it.
+ */
+TEST_CASE("Missing collision data is reported at every transport call", "[transport]")
+{
+    // The database has no collision integrals of sodium with nitrogen
+    MixtureOptions opts;
+    opts.setSpeciesDescriptor("N2 Na");
+    opts.setThermodynamicDatabase("NASA-9");
+    opts.setStateModel("ChemNonEq1T");
+    opts.setMechanism("none");
+    Mixture mix(opts);
+
+    double rho [] = {0.1, 0.01};
+    double T = 1000.0;
+    mix.setState(rho, &T, 1);
+
+    std::vector<double> work(mix.nSpecies());
+    for (int round = 0; round < 3; ++round) {
+        INFO("round " << round);
+        CHECK_THROWS_AS(mix.viscosity(), FileParseError);
+        CHECK_THROWS_AS(mix.frozenThermalConductivity(), FileParseError);
+        CHECK_THROWS_AS(mix.heavyThermalConductivity(), FileParseError);
+        CHECK_THROWS_AS(mix.internalThermalConductivity(T), FileParseError);
+        CHECK_THROWS_AS(
+            mix.averageDiffusionCoeffs(work.data()), FileParseError);
+        CHECK_THROWS_AS(mix.diffusionMatrix(), FileParseError);
+        CHECK_THROWS_AS(mix.meanFreePath(), FileParseError);
+    }
+
+    // The message names the pair
+    try {
+        mix.viscosity();
+        FAIL("viscosity without collision data");
+    } catch (const FileParseError& e) {
+        CHECK(std::string(e.what()).find("(N2,Na)") != std::string::npos);
+    }
+
+    // What needs no collision integral still answers
+    CHECK(mix.nCollisionPairs() == 3);
+    CHECK(mix.density() == Approx(0.11).epsilon(1.0e-12));
+    CHECK(mix.T() == T);
 }
