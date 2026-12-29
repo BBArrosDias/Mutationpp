@@ -26,6 +26,7 @@
 #include <catch.hpp>
 #include <Eigen/Dense>
 
+#include <set>
 #include <sstream>
 
 using namespace Mutation;
@@ -119,6 +120,45 @@ TEST_CASE("SpeciesListDescriptor tests", "[thermodynamics][loading]")
         CHECK(output[3].name() == "O");
         CHECK(output[4].name() == "C(gr)");
         CHECK(missing.size() == 0);
+    }
+
+    SECTION("A rule selects whole species and not their levels") {
+        SpeciesListDescriptor rule("{gases with N, O}");
+        for (int i : {0, 4, 5, 6, 7}) // N O O2 NO N2
+            CHECK(rule.matches(available[i]));
+        for (int i : {1, 2, 3, 8, 9, 10}) // N(0) N(1) N(2) Ar C(gr) e-
+            CHECK_FALSE(rule.matches(available[i]));
+
+        // Levels asked for by name stay, and their species does not come back
+        SpeciesListDescriptor expanded("N(*) {gases with N, O}");
+        CHECK_FALSE(expanded.matches(available[0]));
+        for (int i : {1, 2, 3, 4, 5, 6, 7})
+            CHECK(expanded.matches(available[i]));
+
+        SpeciesListDescriptor single("N(1) {gases with O}");
+        for (int i : {2, 4, 5}) // N(1) O O2
+            CHECK(single.matches(available[i]));
+        for (int i : {0, 1, 3, 6, 7}) // N N(0) N(2) NO N2
+            CHECK_FALSE(single.matches(available[i]));
+    }
+
+    SECTION("A malformed rule is refused with its text") {
+        struct { const char *list, *rule; } const cases[] = {
+            {"{}", "{}"}, {"{gases}", "{gases}"}, {"{with N}", "{with N}"},
+            {"{gases with}", "{gases with}"}, {"{gases N, O}", "{gases N, O}"},
+            {"{gases with N with O}", "{gases with N with O}"},
+            {"N2 {solids} O2", "{solids}"}};
+        for (const auto& c : cases) {
+            INFO(c.list);
+            try {
+                SpeciesListDescriptor descriptor((std::string(c.list)));
+                FAIL("the rule was accepted");
+            } catch (const InvalidInputError& e) {
+                const std::string text = e.what();
+                CHECK(text.find(c.rule) != std::string::npos);
+                CHECK(text.find("{gases with N, O}") != std::string::npos);
+            }
+        }
     }
 }
 
@@ -285,6 +325,64 @@ TEST_CASE("RRHO databases report species without data as missing",
             CHECK(cp[i] >= 2.5);
             CHECK(cp[i] < 20.0);
         }
+    }
+}
+
+/**
+ * Checks that a rule gives the mixture of the species it selects. The RRHO
+ * databases offer each species and also each of its electronic levels. A rule
+ * took both, so that every atom and molecule was in the mixture twice.
+ */
+TEST_CASE("A rule does not add the electronic levels of its species",
+        "[thermodynamics][loading]"
+)
+{
+    for (const char* name : {"RRHO", "RRHO-Direct", "RRHO-Hermite"}) {
+        INFO("Database: " << name);
+        std::unique_ptr<ThermoDB> db(
+            Utilities::Config::Factory<ThermoDB>::create(name, 0));
+        REQUIRE(db->load(std::string("{gases with C, H, N, O, Ar, e-}")));
+        CHECK(db->species().size() > 20);
+        std::set<std::string> names;
+        for (const Species& species : db->species()) {
+            INFO(species.name());
+            CHECK(species.name() == species.groundStateName());
+            CHECK(names.insert(species.name()).second);
+        }
+        for (const char* species : {"e-", "N", "N+", "N2", "NO", "O2", "CO2", "Ar"})
+            CHECK(names.count(species) == 1);
+
+        // Nitrogen at 6000 K, where part of it is dissociated
+        double value[3][4];
+        const char* const lists[] = {"N N2", "{gases with N}", "N(*) N2(*)"};
+        for (int i = 0; i < 3; ++i) {
+            MixtureOptions options;
+            options.setSpeciesDescriptor(lists[i]);
+            options.setThermodynamicDatabase(name);
+            options.setStateModel("Equil");
+            Mixture mix(options);
+            mix.equilibrate(6000.0, ONEATM);
+            if (i < 2) {
+                REQUIRE(mix.nSpecies() == 2);
+                REQUIRE(mix.speciesIndex("N") >= 0);
+                REQUIRE(mix.speciesIndex("N2") >= 0);
+            }
+            // Mole fraction of N, together with its levels if they are there
+            value[i][0] = 0.0;
+            for (int k = 0; k < mix.nSpecies(); ++k)
+                if (mix.species(k).nAtoms() == 1) value[i][0] += mix.X()[k];
+            value[i][1] = mix.density();
+            value[i][2] = mix.mixtureHMass();
+            value[i][3] = mix.mixtureEquilibriumCpMass();
+        }
+        for (int k = 0; k < 4; ++k) {
+            INFO("value " << k);
+            CHECK(value[1][k] == Approx(value[0][k]).epsilon(1.0e-12));
+            // The levels alone are the same gas, up to the interpolation of
+            // the table of the electronic energies
+            CHECK(value[2][k] == Approx(value[0][k]).epsilon(1.0e-4));
+        }
+        CHECK(value[0][0] == Approx(0.2161).epsilon(1.0e-3));
     }
 }
 

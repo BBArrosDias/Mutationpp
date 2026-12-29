@@ -51,7 +51,11 @@ SpeciesListDescriptor::SpeciesListDescriptor(std::string descriptor)
         // Split the rules up
         std::vector<std::string> rules;
         Utilities::String::tokenize(rule, rules, "with", false);
-        
+        if (rules.size() != 2)
+            throw InvalidInputError("species descriptor", "{" + rule + "}")
+                << "A rule has the form {category with elements}, for example "
+                << "{gases with N, O}.";
+
         // First check phase rule
         std::vector<std::string> phases;
         Utilities::String::tokenize(rules[0], phases, ", ");
@@ -172,7 +176,11 @@ bool SpeciesListDescriptor::matches(const Species& species) const
             return expand;
     }
     
-    // Check if the species is described by an implicit rule
+    // Check if the species is described by an implicit rule.  A rule selects
+    // whole species.  Their electronic levels are the same particles, which
+    // would be counted a second time, so levels must be asked for by name.
+    if (species.name() != species.groundStateName()) return false;
+
     // Check phase
     if (species.phase() == GAS    && !m_gases)   return false;
     if (species.phase() == SOLID  && !m_solids)  return false;
