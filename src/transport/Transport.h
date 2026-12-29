@@ -156,7 +156,8 @@ public:
     /**
      * Returns the reactive thermal conductivity which accounts for reactions
      * for mixtures in thermochemical equilibrium using the Butler-Brokaw
-     * formula.
+     * formula.  Every element of the mixture must be one of its gas species;
+     * a species list without one of them is refused with an Error.
      */
     double butlerBrokawThermalConductivity();
 

@@ -2,6 +2,7 @@
 #include <catch.hpp>
 #include <Eigen/Dense>
 #include <cmath>
+#include <string>
 
 using namespace Mutation;
 
@@ -487,4 +488,59 @@ TEST_CASE("Equilibrium conductivities of gases with ions keep the values of the 
         CHECK(std::abs(mix.reactiveThermalConductivity() - row.reactive) < scale);
         CHECK(std::abs(mix.equilibriumThermalConductivity() - row.total) < scale);
     }
+}
+
+/**
+ * The Butler-Brokaw formula forms every species from the elements and takes
+ * each element as the gas species of its name.  For a list without one of
+ * them the function wrote outside its arrays.  It now reports an error.  The
+ * values are those of the function before the check (commit 6d710f9), air in
+ * equilibrium at one atmosphere.
+ */
+TEST_CASE("Butler-Brokaw conductivity needs every element among the gas species", "[transport]")
+{
+    struct Row { const char* mixture; double T, value; };
+    const Row rows [] = {
+        {"air_5",  3000.0, 3.0225419518e-01},
+        {"air_5",  6000.0, 1.7290903393e+00},
+        {"air_11", 3000.0, 3.0225553498e-01},
+        {"air_11", 6000.0, 1.7326159765e+00}
+    };
+    for (const Row& row : rows) {
+        INFO(row.mixture << " at " << row.T << " K");
+        MixtureOptions opts(row.mixture);
+        opts.setStateModel("Equil");
+        Mixture mix(opts);
+        mix.equilibrate(row.T, ONEATM);
+        CHECK(mix.butlerBrokawThermalConductivity() ==
+            Approx(row.value).epsilon(1.0e-8));
+    }
+
+    // No atoms; no gaseous carbon beside graphite
+    for (const char* list : {"NO N2 O2", "N O NO N2 O2 C(gr)"}) {
+        INFO(list);
+        MixtureOptions opts;
+        opts.setSpeciesDescriptor(list);
+        opts.setThermodynamicDatabase("NASA-9");
+        opts.setStateModel("Equil");
+        Mixture mix(opts);
+        mix.equilibrate(3000.0, ONEATM);
+        try {
+            mix.butlerBrokawThermalConductivity();
+            FAIL("the list was accepted");
+        } catch (const Error& e) {
+            CHECK(std::string(e.what()).find("Every element") !=
+                std::string::npos);
+        }
+        CHECK(std::isfinite(mix.frozenThermalConductivity()));
+    }
+
+    // Atoms alone react with nothing
+    MixtureOptions opts;
+    opts.setSpeciesDescriptor("N O");
+    opts.setThermodynamicDatabase("NASA-9");
+    opts.setStateModel("Equil");
+    Mixture mix(opts);
+    mix.equilibrate(3000.0, ONEATM);
+    CHECK(mix.butlerBrokawThermalConductivity() == 0.0);
 }

@@ -809,9 +809,9 @@ def test_butlerBrokawThermalConductivity():
 
 
 def test_butlerBrokawThermalConductivity_needs_the_elements_as_gas_species():
-    """The formula forms every species from the elements.  The C++ function
-    does not check that they are gas species of the list and writes outside
-    its arrays without them."""
+    """The formula forms every species from the elements.  The library
+    refuses a list that does not hold them as gas species; before, it wrote
+    outside its arrays."""
     for species in ("NO N2 O2", "N O NO N2 O2 C(gr)"):
         options = mpp.MixtureOptions()
         options.setSpeciesDescriptor(species)
@@ -819,7 +819,7 @@ def test_butlerBrokawThermalConductivity_needs_the_elements_as_gas_species():
         options.setStateModel("Equil")
         mix = mpp.Mixture(options)
         mix.equilibrate(3000., 101325.)
-        with pytest.raises(ValueError, match="every element"):
+        with pytest.raises(RuntimeError, match="Every element"):
             mix.butlerBrokawThermalConductivity()
         assert mix.reactiveThermalConductivity() > 0.
 

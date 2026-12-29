@@ -834,30 +834,7 @@ void py_export_Mixture(py::module_ &m) {
            " for mixtures in thermochemical equilibrium.")
 
       .def("butlerBrokawThermalConductivity",
-           [](Mutation::Mixture &self)
-           {
-               // The formula forms every species from the elements and
-               // takes each element as the gas species of its name.  The
-               // library does not check that they are in the list, and
-               // without one of them it writes outside its arrays.
-               const int gas = self.nGas();
-               const int elements = self.nElements();
-               const Eigen::MatrixXd& atoms = self.elementMatrix();
-               int single = 0;
-               for (int i = 0; i < gas; ++i)
-                   if (atoms.row(i).array().abs().sum() == 1.0)
-                       ++single;
-               bool listed = single == elements;
-               for (int j = 0; j < elements && listed; ++j) {
-                   const int index = self.speciesIndex(self.elementName(j));
-                   listed = index >= 0 && index < gas;
-               }
-               if (!listed)
-                   throw py::value_error(
-                       "butlerBrokawThermalConductivity: every element of "
-                       "the mixture must be one of its gas species");
-               return self.butlerBrokawThermalConductivity();
-           },
+           &Mutation::Mixture::butlerBrokawThermalConductivity,
            "Returns the reactive thermal conductivity which accounts for "
            "reactions"
            " for mixtures in thermochemical equilibrium using the "

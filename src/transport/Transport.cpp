@@ -320,6 +320,22 @@ double Transport::butlerBrokawThermalConductivity()
     for (int i = 0; i < ne; ++i)
         ei(i) = m_thermo.speciesIndex(m_thermo.elementName(i));
 
+    // The formula forms every other species from the elements, so each
+    // element has to be the gas species of its name, and no other species
+    // may be a single atom.  Without this the arrays below are too small.
+    int single = 0;
+    for (int i = 0; i < ns; ++i)
+        if (E.row(i).array().abs().sum() == 1)
+            ++single;
+    bool listed = (single == ne);
+    for (int i = 0; i < ne && listed; ++i)
+        listed = (ei(i) >= 0 && ei(i) < ns);
+    if (!listed)
+        throw Error("Butler-Brokaw thermal conductivity")
+            << "Every element of the mixture must be one of its gas species "
+            << "(N and O for air), and they must be its only species of a "
+            << "single atom.";
+
     // Generate formation reactions (assuming elements are always included)
     Eigen::MatrixXd nu(nr, ns);
     nu.setConstant(0);
