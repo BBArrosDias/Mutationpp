@@ -720,8 +720,11 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
     if (batch && !x.allFinite())
         throw Error("Stefan-Maxwell batch") << "Nonfinite response";
     Map<RHS>(p_V, ns, columns) = x.topRows(ns);
+    // The system above holds +kappa E where the theses hold -kappa E (Magin
+    // 2004, Eq. 1.64 and 4.12; Scoggins 2017, Eq. 4.45 and 4.47).  Their
+    // field, the one that acts on a charge, is minus the unknown.
     for (int j = 0; j < columns; ++j)
-        fields[j] = k == 1 ? x(ns,j) : 0.;
+        fields[j] = (k == 1 && x(ns,j) != 0.) ? -x(ns,j) : 0.;
 }
 
 void Transport::stefanMaxwellMassFluxes(
@@ -823,7 +826,8 @@ void Transport::stefanMaxwellMassFluxes(
     if (!flux.allFinite() || !std::isfinite(field))
         throw Error("Stefan-Maxwell fluxes") << "Nonfinite mass flux or electric field";
     Map<VectorXd>(p_flux, n) = flux;
-    E = field;
+    // As in solveStefanMaxwell: the field of the theses is minus the unknown.
+    E = (field != 0. ? -field : 0.);
 }
 
 void Transport::smCorrectionsElectron(int order, Eigen::ArrayXd& phi)

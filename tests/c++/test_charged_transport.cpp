@@ -342,7 +342,8 @@ TEST_CASE("Direct ambipolar flux follows the three species solution",
         const double Da = 2./(1./De+1./Di);
         const double factor = -gas.density()*g*Da*gas.speciesMw(n)
                             / std::pow(gas.mixtureMw(), 2);
-        const double field = (KB*T/QE)*(g/f)*(1.-Da/De);
+        // The field holds the electrons back: it points down their gradient.
+        const double field = -(KB*T/QE)*(g/f)*(1.-Da/De);
         for (int k : {e, i})
             CHECK(std::abs(j[k]/gas.speciesMw(k)-factor) < 1.e-10*std::abs(factor));
         CHECK(std::abs(j[n]+j[e]+j[i]) < 1.e-12*std::abs(j[n]));
@@ -557,8 +558,7 @@ TEST_CASE("Butler-Brokaw conductivity needs every element among the gas species"
  *   F_ij = X_i X_j/D_ij,  F_ej = r X_e X_j/D_ej,
  *   kappa_i = (X_i q_i - Y_i sum_j X_j q_j)/(k Th).
  *
- * Magin derives them for weak thermal nonequilibrium.  The library returns E
- * with the opposite sign.
+ * Magin derives them for weak thermal nonequilibrium.
  */
 TEST_CASE("Stefan Maxwell solves the equations of Magin with two temperatures",
           "[transport][electrons]")
@@ -628,7 +628,7 @@ TEST_CASE("Stefan Maxwell solves the equations of Magin with two temperatures",
                         friction += F(i,j)*(vj-vi);
                         size += std::abs(F(i,j)*(vj-vi));
                     }
-                    CHECK(std::abs(friction - drive[i] - kappa[i]*field) <
+                    CHECK(std::abs(friction - drive[i] + kappa[i]*field) <
                         1.e-9*size);
                 }
                 CHECK(std::abs(y.dot(v)) < 1.e-12*y.dot(v.cwiseAbs()));
@@ -658,7 +658,7 @@ TEST_CASE("Stefan Maxwell solves the equations of Magin with two temperatures",
                 air.stefanMaxwell(drive.data(), v.data(), field);
                 CHECK(v.cwiseAbs().maxCoeff() <
                     1.e-9*scale*drive.cwiseAbs().maxCoeff());
-                CHECK(std::abs(field+rest) < 1.e-9*std::abs(rest));
+                CHECK(std::abs(field-rest) < 1.e-9*std::abs(rest));
             }
         }
     }
@@ -710,11 +710,11 @@ TEST_CASE("Ambipolar diffusion with two temperatures",
                 CHECK(std::abs(v[0]-velocity) < 1.e-9*std::abs(velocity));
                 CHECK(std::abs(v[1]-velocity) < 1.e-9*std::abs(velocity));
 
-                // Equation of the electron.  The field has the opposite sign.
+                // Equation of the electron
                 const double drag = ratio*f*(x[2]/De*(ratio*v[2]-v[0]) +
                     x[1]/Dei*(ratio*v[1]-v[0]));
                 const double balance = (drag-d[0])*KB*Th/(f*QE);
-                CHECK(std::abs(field+balance) < 1.e-9*std::abs(balance));
+                CHECK(std::abs(field-balance) < 1.e-9*std::abs(balance));
 
                 if (f == 1.e-8) {
                     const double own = -Di*gradient/f;

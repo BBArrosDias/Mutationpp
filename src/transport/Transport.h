@@ -345,7 +345,10 @@ public:
      *
      * @param p_dp - the vector of modified driving forces \f$ d^{'}_i \f$
      * @param p_V  - on return, the vector of diffusion velocities
-     * @param E    - on return, the ambipolar electric field
+     * @param E    - on return, the ambipolar electric field in V/m: the field
+     * that acts on a charge, with the sign of Magin (2004), Eq. 1.64, and
+     * Scoggins (2017), Eq. 4.45 and 4.47.  It holds the electrons back, so
+     * it points down the gradient of their pressure.
      */
     void stefanMaxwell(
         const double* const p_dp, double* const p_V, double& E, int order = 1);
@@ -365,7 +368,10 @@ public:
      * @param Te   - free electron translational temperature
      * @param p_dp - the vector of modified driving forces \f$ d^{'}_i \f$
      * @param p_V  - on return, the vector of diffusion velocities
-     * @param E    - on return, the ambipolar electric field
+     * @param E    - on return, the ambipolar electric field in V/m: the field
+     * that acts on a charge, with the sign of Magin (2004), Eq. 1.64, and
+     * Scoggins (2017), Eq. 4.45 and 4.47.  It holds the electrons back, so
+     * it points down the gradient of their pressure.
      */
     void stefanMaxwell(double Th, double Te,
         const double* const p_dp, double* const p_V, double& E, int order = 1);

@@ -35,7 +35,8 @@ TEST_CASE("Separate electron and ion drives satisfy ambipolar momentum balance",
         for (int j = 0; j < 2; ++j) {
             double single[3], field;
             mix.stefanMaxwell(d.col(j).data(), single, field);
-            const double expected = (KB*T/QE)/f*(d(e,j)-Di/(De+Di));
+            // The field acts against the gradient of the electrons
+            const double expected = -(KB*T/QE)/f*(d(e,j)-Di/(De+Di));
             CHECK(std::abs(E[j]/expected-1.) < 1.e-10);
             CHECK(std::abs(field/expected-1.) < 1.e-10);
             for (int i : {e, ion}) {
