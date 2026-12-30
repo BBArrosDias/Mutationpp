@@ -690,6 +690,150 @@ TEST_CASE("Exact diffusion matrix with electrons solves the Stefan-Maxwell equat
         1.e-10*v.cwiseAbs().maxCoeff());
 }
 
+/*
+ * Fluxes of the elements and of heat of a gas in equilibrium, per unit
+ * gradient (Mixture::equilDiffFluxFacsT, P and Z).  Scoggins (2017), Eq. 4.51
+ * and 4.52: with the driving forces d_j per unit gradient,
+ *
+ *   V_i = - sum_j D_ij (d_j - kappa_j E),  kappa_j = (x_j q_j - y_j q)/(kB T),
+ *   E = sum_i n_i q_i sum_j D_ij d_j / sum_i n_i q_i sum_j D_ij kappa_j,
+ *
+ * so that no electric current flows.  The original library left the field
+ * out, and the electrons ran free.  Here the fluxes are rebuilt from the
+ * diffusion matrix and the driving forces with these equations:
+ * element k in kg/(m2 s), heat in W/m2, per unit gradient.
+ */
+namespace {
+
+struct EquilibriumFluxes {
+    Eigen::VectorXd withField, withoutField;  // elements, then heat
+    double field;                             // per unit gradient
+};
+
+EquilibriumFluxes equilibriumFluxes(Mixture& mix, const Eigen::VectorXd& d)
+{
+    const int ns = mix.nSpecies(), ne = mix.nElements();
+    const double T = mix.T();
+    const Eigen::ArrayXd x = Eigen::Map<const Eigen::ArrayXd>(mix.X(), ns);
+    const Eigen::ArrayXd y = Eigen::Map<const Eigen::ArrayXd>(mix.Y(), ns);
+    const Eigen::MatrixXd D = mix.diffusionMatrix();
+    Eigen::ArrayXd q(ns), h(ns);
+    for (int i = 0; i < ns; ++i)
+        q[i] = mix.speciesCharge(i);
+    mix.speciesHOverRT(h.data());
+
+    const Eigen::VectorXd kappa = ((x*q - y*(x*q).sum())/(KB*T)).matrix();
+    const double denominator = (x*q*(D*kappa).array()).sum();
+    EquilibriumFluxes result;
+    result.field = (denominator != 0. ?
+        (x*q*(D*d).array()).sum()/denominator : 0.);
+
+    for (int with = 0; with < 2; ++with) {
+        const Eigen::VectorXd v =
+            -D*(with ? (d - kappa*result.field).eval() : d);
+        Eigen::VectorXd F = Eigen::VectorXd::Zero(ne+1);
+        for (int i = 0; i < ns; ++i) {
+            const double moles = mix.density()*y[i]/mix.speciesMw(i)*v[i];
+            for (int k = 0; k < ne; ++k)
+                F[k] += mix.elementMatrix()(i,k)*mix.atomicMass(k)*moles;
+            F[ne] += h[i]*RU*T*moles;
+        }
+        (with ? result.withField : result.withoutField) = F;
+    }
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("Equilibrium fluxes of a gas with electrons carry no electric current", "[transport][electrons]")
+{
+    for (const char* gas : {"air_11", "Mars_19"}) {
+        Mixture mix(gas);
+        const int ns = mix.nSpecies(), ne = mix.nElements();
+        const int electron = mix.elementIndex("e-");
+        REQUIRE(electron >= 0);
+        Eigen::VectorXd d(ns), k(ns), F(ne+1), Z(ne*(ne+1));
+
+        for (double P : {1000., ONEATM}) {
+            for (double T : {6000., 10000., 15000.}) {
+                mix.equilibrate(T, P);
+                const Eigen::ArrayXd x =
+                    Eigen::Map<const Eigen::ArrayXd>(mix.X(), ns);
+                const Eigen::ArrayXd y =
+                    Eigen::Map<const Eigen::ArrayXd>(mix.Y(), ns);
+
+                for (int direction = 0; direction < 2; ++direction) {
+                    INFO(gas << " at " << T << " K and " << P << " Pa, "
+                        << (direction ? "pressure" : "temperature")
+                        << " gradient");
+                    // The driving forces of the two functions
+                    if (direction == 0) {
+                        mix.equilDiffFluxFacsT(F.data());
+                        mix.dXidT(d.data());
+                        mix.heavyThermalDiffusionRatios(k.data());
+                        d += k/T;
+                    } else {
+                        mix.equilDiffFluxFacsP(F.data());
+                        mix.dXidP(d.data());
+                        d.array() += (x - y)/P;
+                    }
+                    const EquilibriumFluxes rebuilt = equilibriumFluxes(mix, d);
+                    REQUIRE(rebuilt.field != 0.);
+
+                    INFO("library " << F.transpose() << "\nwith field "
+                        << rebuilt.withField.transpose() << "\nwithout "
+                        << rebuilt.withoutField.transpose());
+                    const double free = std::abs(rebuilt.withoutField[electron]);
+                    for (int e = 0; e < ne; ++e) {
+                        if (e == electron) {
+                            // No current: the electrons that would run free
+                            // are held to the last digits
+                            CHECK(std::abs(F[e]) <= 1.e-9*free);
+                        } else {
+                            CHECK(std::abs(F[e] - rebuilt.withField[e]) <=
+                                1.e-8*std::abs(rebuilt.withField[e]));
+                        }
+                    }
+                    CHECK(std::abs(F[ne] - rebuilt.withField[ne]) <=
+                        1.e-8*std::abs(rebuilt.withField[ne]));
+                    // The field is seen in the heat carried
+                    CHECK(std::abs(F[ne] - rebuilt.withoutField[ne]) >
+                        1.e-3*std::abs(rebuilt.withField[ne]));
+                }
+
+                // Gradients of the element fractions: no current either.
+                // Moles of charge against the moles of the other elements.
+                mix.equilDiffFluxFacsZ(Z.data());
+                for (int l = 0; l < ne; ++l) {
+                    INFO(gas << " at " << T << " K and " << P
+                        << " Pa, gradient of element " << mix.elementName(l));
+                    double others = 0.;
+                    for (int e = 0; e < ne; ++e)
+                        if (e != electron)
+                            others += std::abs(Z[l*(ne+1)+e])/mix.atomicMass(e);
+                    CHECK(std::abs(Z[l*(ne+1)+electron])/mix.atomicMass(electron)
+                        <= 1.e-8*others);
+                }
+            }
+        }
+    }
+
+    // A gas without electrons has no field: the fluxes are those of the
+    // diffusion matrix alone, as in the original library
+    Mixture neutral("air_5");
+    const int ns = neutral.nSpecies(), ne = neutral.nElements();
+    neutral.equilibrate(6000., ONEATM);
+    Eigen::VectorXd d(ns), k(ns), F(ne+1);
+    neutral.equilDiffFluxFacsT(F.data());
+    neutral.dXidT(d.data());
+    neutral.heavyThermalDiffusionRatios(k.data());
+    d += k/6000.;
+    const EquilibriumFluxes rebuilt = equilibriumFluxes(neutral, d);
+    CHECK(rebuilt.field == 0.);
+    CHECK((F - rebuilt.withoutField).cwiseAbs().maxCoeff() <=
+        1.e-12*rebuilt.withoutField.cwiseAbs().maxCoeff());
+}
+
 /**
  * The Butler-Brokaw formula forms every species from the elements and takes
  * each element as the gas species of its name.  For a list without one of

@@ -443,6 +443,26 @@ void Transport::equilDiffFluxFacs(double* const p_F)
     const MatrixXd& Dij = diffusionMatrix();
     const Eigen::MatrixXd& nu  = m_thermo.elementMatrix();
 
+    // In a gas with electrons the electric field joins the driving forces,
+    // d_j - kappa_j E, with the field that lets no electric current flow
+    // (Scoggins 2017, Eq. 4.51 and 4.52).  Charges and kappa are divided by
+    // the largest charge carried, so traces of ions do not underflow.
+    if (m_thermo.hasElectrons()) {
+        Map<ArrayXd> d(mp_wrk1, ns);
+        ArrayXd w(ns);
+        for (int i = 0; i < ns; ++i)
+            w(i) = p_X[i]*m_thermo.speciesCharge(i);
+        const double largest = w.abs().maxCoeff();
+        if (largest > 0.0) {
+            w /= largest;
+            const ArrayXd kappa = w - Map<const ArrayXd>(p_Y, ns)*w.sum();
+            const double current = (w*(Dij*d.matrix()).array()).sum();
+            const double mobility = (w*(Dij*kappa.matrix()).array()).sum();
+            if (mobility != 0.0)
+                d -= kappa*(current/mobility);
+        }
+    }
+
     for (int i = 0; i < ns; ++i) {
         mp_wrk2[i] = 0.0;
         for (int j = 0; j < ns; ++j)

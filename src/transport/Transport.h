@@ -215,6 +215,9 @@ public:
      *     \sum_{l\in\mathcal{E}} \mathcal{F}_h^{z_l} \nabla z_l.
      * \f]
      *
+     * For a gas with electrons the fluxes hold the electric field that lets no
+     * electric current flow (Scoggins 2017, Eq. 4.51 and 4.52).
+     *
      * @param p_F - A vector with length greater than the number of elements
      * plus one.  On return, the vector will correspond to
      * \f$\{\mathcal{F}^p_1, \cdots, \mathcal{F}^p_{N_e}, \mathcal{F}^p_h\}\f$.
@@ -259,6 +262,9 @@ public:
 	 *     \sum_{l\in\mathcal{E}} \mathcal{F}_h^{z_l} \nabla z_l.
 	 * \f]
 	 *
+	 * For a gas with electrons the fluxes hold the electric field that lets no
+	 * electric current flow (Scoggins 2017, Eq. 4.51 and 4.52).
+	 *
 	 * @param p_F - A vector with length greater than the number of elements
 	 * plus one.  On return, the vector will correspond to
 	 * \f$\{\mathcal{F}^T_1, \cdots, \mathcal{F}^T_{N_e}, \mathcal{F}^T_h\}\f$.
@@ -301,6 +307,9 @@ public:
 	 * 	   \mathcal{F}_h^T \nabla T +
 	 *     \sum_{l\in\mathcal{E}} \mathcal{F}_h^{z_l} \nabla z_l.
 	 * \f]
+	 *
+	 * For a gas with electrons the fluxes hold the electric field that lets no
+	 * electric current flow (Scoggins 2017, Eq. 4.51 and 4.52).
 	 *
 	 * @param p_F - A pointer to a (\f$N_e+1\times N_e\f$)
 	 * matrix stored in row-major order.  On return, the matrix will correspond
@@ -609,6 +618,12 @@ private:
 	 * F^h = \sum_{i=1}^{N_S} h_i \rho_i \sum_{j=1}^{N_S} D_{ij}\alpha_j,
 	 * \f]
 	 * where \f$\alpha_j\f$ is some species-valued vector.
+     *
+     * For a gas with electrons \f$\alpha_j\f$ is first replaced by
+     * \f$\alpha_j - \kappa_j E\f$, with the electric field \f$E\f$ that lets
+     * no electric current flow, \f$\sum_i n_i q_i V_i = 0\f$ (Scoggins 2017,
+     * Eq. 4.51 and 4.52).  The flux of the element of the electron is then
+     * zero.
      * 
      * @todo Document how this modifies the mp_wrk1 and mp_wrk2 arrays.
 	 *
