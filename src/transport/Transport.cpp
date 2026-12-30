@@ -843,8 +843,18 @@ void Transport::smCorrectionsElectron(int order, Eigen::ArrayXd& phi)
     const Matrix2d Lee = mp_esubsyst->Lee<2>();
     const ArrayXd& L01 = m_collisions.L01ei();
 
-    phi = 25./4.*KB*nDei/(X*X(0))*Lee(0,1)/Lee(1,1)*L01;
-    std::cout << phi << "\n" << std::endl;
+    // Magin (2004), Eq. 1.63b with the coefficients of Eq. 1.57g:
+    //   phi_ie = 25/4 n kB D_ie/(x_i x_e) Th/Te
+    //            Lambda01_ee Lambda01_ie/Lambda11_ee.
+    // Eq. C.9b of the same thesis prints it without Th/Te; the two are equal
+    // for one temperature.  Lee() and L01ei() hold the matrices of Eq. C.8a
+    // and C.10 without their common factor, so one such factor is left.
+    const double Th = m_thermo.T();
+    const double Te = m_thermo.Te();
+    const double factor =
+        64.*X(0)/(75.*KB)*std::sqrt(m_collisions.mass()(0)/(TWOPI*KB*Te));
+    phi = 25./4.*KB*nDei/(X*X(0))*(Th/Te)*factor*Lee(0,1)/Lee(1,1)*L01;
+    phi(0) = 0.;
 }
 
 void Transport::smCorrectionsHeavy(int order, Eigen::ArrayXd& phi)

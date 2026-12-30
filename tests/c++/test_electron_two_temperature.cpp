@@ -204,6 +204,81 @@ TEST_CASE("Electric conductivity with two temperatures follows Magin Eq. 4.11",
     }
 }
 
+/*
+ * Second-order correction of the friction between electrons and a heavy
+ * species in the Stefan-Maxwell system, Magin (2004), Eq. 1.63b with the
+ * coefficients of Eq. 1.57g:
+ *
+ *   phi_ie(2) = 25/4 n kB D_ie/(x_i x_e) Th/Te
+ *               Lambda01_ee Lambda01_ie/Lambda11_ee
+ *
+ * with D_ie of Eq. B.6b, Lambda01_ie of Eq. C.8a and the electron matrices of
+ * Eq. C.10.  Eq. C.9b prints it without Th/Te; the two are equal for one
+ * temperature.  The number is dimensionless.  With heavy species at rest the
+ * friction of the electrons gives the electric conductivity of Eq. 4.11:
+ * sigma(2)/sigma(1) = sum x_j Q11_ej / sum x_j Q11_ej (1 + phi_je).
+ */
+TEST_CASE("Second-order electron correction of Stefan-Maxwell follows Magin Eq. 1.63b",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+    REQUIRE(mix.speciesIndex("e-") == 0);
+    const double me = mix.speciesMw(0)/NA;
+    const int ns = mix.nSpecies();
+
+    for (const Case& c : cases) {
+        const Eigen::VectorXd rho = equilibriumDensities("air_11", c.T, c.P);
+        double n = 0.;
+        for (int i = 0; i < ns; ++i)
+            n += rho[i]*NA/mix.speciesMw(i);
+
+        for (double heavy : heavyTemperatures) {
+            const double T[] = {heavy < 0. ? c.Te : heavy, c.Te};
+            INFO("composition of " << c.T << " K, Th = " << T[0]
+                << " K, Te = " << T[1] << " K");
+            mix.setState(rho.data(), T, 1);
+            const double xe = mix.X()[0];
+
+            const Eigen::Matrix3d Lt = reducedMatrix(mix);
+            const double factor =
+                64.*xe/(75.*KB)*std::sqrt(me/(TWOPI*KB*c.Te));
+            const double L01ee = factor*Lt(0,1), L11ee = factor*Lt(1,1);
+            const Eigen::ArrayXd Q11 = mix.collisionDB().Q11ei();
+            const Eigen::ArrayXd Q12 = mix.collisionDB().Q12ei();
+
+            Eigen::ArrayXd phi;
+            mix.smCorrectionsElectron(2, phi);
+            REQUIRE(phi.size() == ns);
+            REQUIRE(phi.allFinite());
+
+            double plain = 0., corrected = 0.;
+            for (int i = 1; i < ns; ++i) {
+                const double xi = mix.X()[i];
+                const double Die = 3./(16.*n)*std::sqrt(TWOPI*KB*c.Te/me)/Q11[i];
+                const double L01ie =
+                    -factor*xi*T[1]/T[0]*(2.5*Q11[i]-3.*Q12[i]);
+                const double expected =
+                    25./4.*n*KB*Die/(xi*xe)*T[0]/T[1]*L01ee*L01ie/L11ee;
+                INFO(mix.speciesName(i) << ": formula " << expected
+                    << ", library " << phi[i]);
+                CHECK(std::abs(phi[i]-expected) <= 1.e-10*std::abs(expected));
+                plain += xi*Q11[i];
+                corrected += xi*Q11[i]*(1.+phi[i]);
+            }
+
+            const double ratio =
+                mix.electricConductivity(2)/mix.electricConductivity(1);
+            CHECK(std::abs(ratio*corrected/plain - 1.) <= 1.e-10);
+
+            // First order has no correction
+            mix.smCorrectionsElectron(1, phi);
+            CHECK((phi == 0.).all());
+        }
+    }
+}
+
 TEST_CASE("Electron properties do not depend on the heavy temperature",
           "[transport][electrons]")
 {
