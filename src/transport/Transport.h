@@ -462,9 +462,21 @@ public:
         return mp_esubsyst->alphaB(order);
     }
 
-    /// Isotropic electron thermal diffusion ratio.
+    /// Isotropic electron thermal diffusion ratio of the electrons themselves,
+    /// \f$ k^e_{Te} \f$ of Magin (2004), Eq. 1.58g, and Scoggins (2017),
+    /// Eq. 2.98 and 2.99.  It holds the factor \f$ x_e T_e/T_h \f$.
     double electronThermalDiffusionRatio(int order = 3) {
         return mp_esubsyst->electronThermalDiffusionRatio(order);
+    }
+
+    /// Electron thermal diffusion ratios \f$ k^e_{Ti} \f$ of every gas
+    /// species, the electron first (Magin 2004, Eq. 1.58g; Scoggins 2017,
+    /// Eq. 2.98 and 2.99).  The ratios of the heavy species sum to minus
+    /// \f$ T_e/T_h \f$ times the one of the electron.  Zeros for the first
+    /// order and for a mixture without electrons.
+    void electronThermalDiffusionRatios(double* const p_k, int order = 3) {
+        Eigen::Map<Eigen::VectorXd>(p_k, m_thermo.nGas()) =
+            mp_esubsyst->electronThermalDiffusionRatios(order);
     }
 
     /// Anisotropic electron thermal diffusion ratio.

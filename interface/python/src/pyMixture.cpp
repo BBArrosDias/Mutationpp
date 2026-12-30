@@ -898,7 +898,8 @@ void py_export_Mixture(py::module_ &m) {
 
       .def("electronThermalDiffusionRatio",
            &Mutation::Mixture::electronThermalDiffusionRatio,
-           "Isotropic electron thermal diffusion ratio.")
+           "Isotropic electron thermal diffusion ratio of the electrons, "
+           "with the factor x_e Te/Th of Magin (2004), Eq. 1.58g.")
 
       .def(
           "stefanMaxwell",

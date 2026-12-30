@@ -94,11 +94,20 @@ public:
     /// Anisotropic alpha coefficients.
     const Eigen::Matrix<double,-1,3>& alphaB(int order = 3);
 
-    /// Isotropic electron thermal diffusion ratio.
+    /// Isotropic electron thermal diffusion ratio of the electrons themselves,
+    /// \f$ k^e_{Te} \f$ of Magin (2004), Eq. 1.58g, and Scoggins (2017),
+    /// Eq. 2.98 and 2.99.  It holds the factor \f$ x_e T_e/T_h \f$.
     double electronThermalDiffusionRatio(int order = 3);
 
-    /// Anisotropic electron thermal diffusion ratio.
+    /// Anisotropic electron thermal diffusion ratio, with the same factor.
     Eigen::Vector3d electronThermalDiffusionRatioB(int order = 3);
+
+    /// Electron thermal diffusion ratios \f$ k^e_{Ti} \f$ of every gas
+    /// species, the electron first (Magin 2004, Eq. 1.58g; Scoggins 2017,
+    /// Eq. 2.98 and 2.99).  The ratios of the heavy species sum to minus
+    /// \f$ T_e/T_h \f$ times the one of the electron.  Zeros for the first
+    /// order and for a mixture without electrons.
+    Eigen::VectorXd electronThermalDiffusionRatios(int order = 3);
 
     /// Isotropic second-order electron thermal diffusion ratios.
     const Eigen::VectorXd& electronThermalDiffusionRatios2(int order = 3);
@@ -410,7 +419,10 @@ double ElectronSubSystem::electronThermalDiffusionRatio()
 {
     Eigen::Matrix<double,P,P> L1 = Lee<P>();
 
-    return 2.5 * (L1.template topRightCorner<1,P-1>() *
+    // x_e Te/Th of Magin (2004), Eq. 1.58g
+    const double front =
+        2.5 * m_collisions.X()(0) * m_thermo.Te() / m_thermo.T();
+    return front * (L1.template topRightCorner<1,P-1>() *
         L1.template bottomRightCorner<P-1,P-1>().inverse().template leftCols<1>())(0);
 }
 
@@ -432,7 +444,8 @@ Eigen::Vector3d ElectronSubSystem::electronThermalDiffusionRatioB()
     chi(1) = sol.real();
     chi(2) = sol.imag();
 
-    return 2.5*chi;
+    // With the factor x_e Te/Th of the ratio without a magnetic field
+    return 2.5 * m_collisions.X()(0) * m_thermo.Te() / m_thermo.T() * chi;
 }
 
 template <int P>

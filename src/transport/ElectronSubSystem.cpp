@@ -184,6 +184,36 @@ double ElectronSubSystem::electronThermalDiffusionRatio(int order)
 
 //==============================================================================
 
+Eigen::VectorXd ElectronSubSystem::electronThermalDiffusionRatios(int order)
+{
+    Eigen::VectorXd k = Eigen::VectorXd::Zero(m_thermo.nGas());
+    if (!m_thermo.hasElectrons() || order == 1)
+        return k;
+
+    // L01ei() and L02ei() hold the matrices of Magin (2004), Eq. C.8a and
+    // C.8b, for the heavy species and those of Eq. C.10 for the electron in
+    // their first entry, all without the factor that Lee() leaves out too.
+    const double front =
+        2.5 * m_collisions.X()(0) * m_thermo.Te() / m_thermo.T();
+    const Eigen::ArrayXd& L01 = m_collisions.L01ei();
+    if (order == 2) {
+        const Eigen::Matrix2d L = Lee<2>();
+        k = (front / L(1,1) * L01).matrix();
+        return k;
+    }
+    if (order != 3) {
+        std::cout << "Warning: invalid order for electron thermal diffusion ratios.  ";
+        std::cout << "Using order 3..." << std::endl;
+    }
+    const Eigen::Matrix3d L = Lee<3>();
+    const Eigen::ArrayXd& L02 = m_collisions.L02ei();
+    k = (front / (L(1,1)*L(2,2) - L(1,2)*L(1,2)) *
+        (L(2,2)*L01 - L(1,2)*L02)).matrix();
+    return k;
+}
+
+//==============================================================================
+
 template <>
 Eigen::Vector3d ElectronSubSystem::electronThermalDiffusionRatioB<1>() {
     return Eigen::Vector3d::Zero();

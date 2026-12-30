@@ -107,10 +107,13 @@ std::vector<Property> electronProperties(Mixture& mix)
             one(mix.electronThermalConductivity(order))});
         p.push_back({"heat conductivity with field" + o,
             flat(mix.electronThermalConductivityB(order))});
+        // The ratio holds x_e Te/Th (Magin, Eq. 1.58g).  Without Te/Th it
+        // is a property of the electrons alone.
+        const double back = mix.T()/mix.Te();
         p.push_back({"thermal diffusion ratio" + o,
-            one(mix.electronThermalDiffusionRatio(order))});
+            one(back*mix.electronThermalDiffusionRatio(order))});
         p.push_back({"thermal diffusion ratio with field" + o,
-            flat(mix.electronThermalDiffusionRatioB(order))});
+            flat(back*mix.electronThermalDiffusionRatioB(order))});
         p.push_back({"second thermal diffusion ratios" + o,
             flat(mix.electronThermalDiffusionRatios2(order))});
         p.push_back({"second thermal diffusion ratios with field" + o,
@@ -277,6 +280,91 @@ TEST_CASE("Second-order electron correction of Stefan-Maxwell follows Magin Eq. 
             CHECK((phi == 0.).all());
         }
     }
+}
+
+/*
+ * Electron thermal diffusion ratios of every species, Magin (2004), Eq. 1.58g
+ * with the coefficients of Eq. 1.57g; Scoggins (2017), Eq. 2.98 and 2.99:
+ *
+ *   k_i(2) = 5/2 Te/Th x_e Lambda01_ie/Lambda11_ee
+ *   k_i(3) = 5/2 Te/Th x_e (Lambda01_ie Lambda22_ee - Lambda02_ie Lambda12_ee)
+ *            / (Lambda11_ee Lambda22_ee - Lambda12_ee^2)
+ *
+ * with the matrices of Magin, Eq. C.8a, C.8b and C.10; for the electron the
+ * matrices with index ie are those with ee.  The forces that the ratios stand
+ * for sum to zero: sum over the heavy species + Te/Th k_e = 0.
+ */
+TEST_CASE("Electron thermal diffusion ratios follow Magin Eq. 1.58g",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+    REQUIRE(mix.speciesIndex("e-") == 0);
+    const int ns = mix.nSpecies();
+
+    for (const Case& c : cases) {
+        const Eigen::VectorXd rho = equilibriumDensities("air_11", c.T, c.P);
+        for (double heavy : heavyTemperatures) {
+            const double T[] = {heavy < 0. ? c.Te : heavy, c.Te};
+            INFO("composition of " << c.T << " K, Th = " << T[0]
+                << " K, Te = " << T[1] << " K");
+            mix.setState(rho.data(), T, 1);
+            const double xe = mix.X()[0], theta = T[1]/T[0];
+
+            // The common factor of the matrices cancels in the ratios
+            const Eigen::Matrix3d L = reducedMatrix(mix);
+            const Eigen::ArrayXd Q11 = mix.collisionDB().Q11ei();
+            const Eigen::ArrayXd Q12 = mix.collisionDB().Q12ei();
+            const Eigen::ArrayXd Q13 = mix.collisionDB().Q13ei();
+
+            Eigen::VectorXd k1(ns), k2(ns), k3(ns);
+            mix.electronThermalDiffusionRatios(k1.data(), 1);
+            mix.electronThermalDiffusionRatios(k2.data(), 2);
+            mix.electronThermalDiffusionRatios(k3.data());
+            CHECK((k1.array() == 0.).all());
+            REQUIRE(k2.allFinite());
+            REQUIRE(k3.allFinite());
+
+            const double det = L(1,1)*L(2,2) - L(1,2)*L(1,2);
+            for (int i = 0; i < ns; ++i) {
+                const double xi = mix.X()[i];
+                const double L01 = (i == 0 ? L(0,1) :
+                    -xi*theta*(2.5*Q11[i]-3.*Q12[i]));
+                const double L02 = (i == 0 ? L(0,2) :
+                    -xi*theta*(35./8.*Q11[i]-10.5*Q12[i]+6.*Q13[i]));
+                const double second = 2.5*theta*xe*L01/L(1,1);
+                const double third =
+                    2.5*theta*xe*(L01*L(2,2)-L02*L(1,2))/det;
+                INFO(mix.speciesName(i) << ": formula " << second << ", "
+                    << third << "; library " << k2[i] << ", " << k3[i]);
+                CHECK(std::abs(k2[i]-second) <=
+                    1.e-10*std::abs(second) + 1.e-300);
+                CHECK(std::abs(k3[i]-third) <=
+                    1.e-10*std::abs(third) + 1.e-300);
+            }
+
+            // In these ionized states the electrons are pushed down their
+            // temperature gradient
+            CHECK(k3[0] > 0.);
+            CHECK(std::abs(k2.tail(ns-1).sum() + theta*k2[0]) <=
+                1.e-12*theta*std::abs(k2[0]));
+            CHECK(std::abs(k3.tail(ns-1).sum() + theta*k3[0]) <=
+                1.e-12*theta*std::abs(k3[0]));
+            // The single number is the entry of the electron
+            CHECK(std::abs(mix.electronThermalDiffusionRatio(2) - k2[0]) <=
+                1.e-12*k2[0]);
+            CHECK(std::abs(mix.electronThermalDiffusionRatio() - k3[0]) <=
+                1.e-12*k3[0]);
+        }
+    }
+
+    // No electrons, no electron thermal diffusion
+    Mixture neutral("air_5");
+    neutral.equilibrate(5000., 10000.);
+    Eigen::VectorXd k = Eigen::VectorXd::Ones(neutral.nSpecies());
+    neutral.electronThermalDiffusionRatios(k.data());
+    CHECK((k.array() == 0.).all());
 }
 
 TEST_CASE("Electron properties do not depend on the heavy temperature",

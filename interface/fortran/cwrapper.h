@@ -441,7 +441,9 @@ void NAME_MANGLE(frozen_thermal_conductivity)(double* const lambda);
 void NAME_MANGLE(heavy_thermal_diffusion_ratios)(double* const pk);
 
 /**
- * Returns the Isotropic electron thermal diffusion ratio. 
+ * Returns the isotropic electron thermal diffusion ratio of the electrons
+ * themselves, \f$ k^e_{Te} \f$ of Magin (2004), Eq. 1.58g, and Scoggins
+ * (2017), Eq. 2.99.  It holds the factor \f$ x_e T_e/T_h \f$.
  */
 double NAME_MANGLE(electron_thermal_diffusion_ratios)();
 
