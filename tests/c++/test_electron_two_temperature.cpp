@@ -367,6 +367,107 @@ TEST_CASE("Electron thermal diffusion ratios follow Magin Eq. 1.58g",
     CHECK((k.array() == 0.).all());
 }
 
+/*
+ * Second-order correction of the friction between two heavy species, Magin
+ * (2004), Eq. 1.63a.  It has two parts: one from the matrices of the heavy
+ * species, which the library has always had, and one from those of the
+ * electrons, with the coefficients of Eq. 1.57g:
+ *
+ *   25/4 n kB D_ij/(x_i x_j) Lambda01_ie Lambda01_je/Lambda11_ee
+ *
+ * with Lambda01_ie of Eq. C.8a and Lambda11_ee of Eq. C.10.  The original
+ * library left the second part out.  The first part is formed here as the
+ * library forms it (Scoggins 2017, Table A.1), so the test is one of the
+ * second part.
+ */
+TEST_CASE("Second-order heavy correction of Stefan-Maxwell holds the electron part of Magin Eq. 1.63a",
+          "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+    REQUIRE(mix.speciesIndex("e-") == 0);
+    const int ns = mix.nSpecies(), nh = ns-1;
+    const double me = mix.speciesMw(0)/NA;
+
+    for (const Case& c : cases) {
+        const Eigen::VectorXd rho = equilibriumDensities("air_11", c.T, c.P);
+        for (double heavy : heavyTemperatures) {
+            const double T[] = {heavy < 0. ? c.Te : heavy, c.Te};
+            INFO("composition of " << c.T << " K, Th = " << T[0]
+                << " K, Te = " << T[1] << " K");
+            mix.setState(rho.data(), T, 1);
+            Eigen::ArrayXd x = Eigen::Map<const Eigen::ArrayXd>(mix.X(), ns);
+            const double xe = x[0], theta = T[1]/T[0];
+
+            // Part of the heavy species, as in the library
+            const Eigen::ArrayXd mi = mix.collisionDB().mass();
+            const Eigen::ArrayXd Ast = mix.collisionDB().Astij();
+            const Eigen::ArrayXd Bst = mix.collisionDB().Bstij();
+            const Eigen::ArrayXd Cst = mix.collisionDB().Cstij();
+            const Eigen::ArrayXd nDij = mix.collisionDB().nDij();
+            const Eigen::ArrayXd etai = mix.collisionDB().etai();
+            Eigen::MatrixXd L01 = Eigen::MatrixXd::Zero(nh,nh);
+            Eigen::MatrixXd G = Eigen::MatrixXd::Zero(nh,nh);
+            G.diagonal().array() = 4./(15.*KB)*(x*x*mi).tail(nh)/etai;
+            for (int j = 0, s = 1; j < nh; ++j, ++s) {
+                for (int i = j+1; i < nh; ++i, ++s) {
+                    const double a = mi[i+1]/(mi[i+1]+mi[j+1]), b = 1.-a;
+                    double f = x[i+1]*x[j+1]/(mi[i+1]+mi[j+1])
+                        *(12.*Cst[s]-10.)/(25.*KB*nDij[s]);
+                    L01(i,j) = f*mi[i+1];
+                    L01(j,i) = f*mi[j+1];
+                    L01(i,i) -= L01(j,i);
+                    L01(j,j) -= L01(i,j);
+                    f = x[i+1]*x[j+1]/(nDij[s]*25.*KB);
+                    G(i,j) = G(j,i) = f*a*b*(16.*Ast[s]+12.*Bst[s]-55.);
+                    G(i,i) += f*(a*(30.*a+16.*b*Ast[s])+b*b*(25.-12.*Bst[s]));
+                    G(j,j) += f*(b*(30.*b+16.*a*Ast[s])+a*a*(25.-12.*Bst[s]));
+                }
+            }
+            const Eigen::MatrixXd beta = G.ldlt().solve(L01.transpose());
+
+            // Matrices of the electrons, Eq. C.8a and C.10
+            const Eigen::Matrix3d Lt = reducedMatrix(mix);
+            const double factor =
+                64.*xe/(75.*KB)*std::sqrt(me/(TWOPI*KB*c.Te));
+            const Eigen::ArrayXd Q11 = mix.collisionDB().Q11ei();
+            const Eigen::ArrayXd Q12 = mix.collisionDB().Q12ei();
+            const double L11ee = factor*Lt(1,1);
+
+            Eigen::ArrayXd phi;
+            mix.smCorrectionsHeavy(2, phi);
+            REQUIRE(phi.allFinite());
+            double largest = 0.;
+            for (int j = 0, s = 1; j < nh; ++j, ++s) {
+                for (int i = j+1; i < nh; ++i, ++s) {
+                    const double heavyPart = 6.25*KB*nDij[s]/(x[i+1]*x[j+1])
+                        *beta.col(j).dot(L01.row(i));
+                    const double Li =
+                        -factor*x[i+1]*theta*(2.5*Q11[i+1]-3.*Q12[i+1]);
+                    const double Lj =
+                        -factor*x[j+1]*theta*(2.5*Q11[j+1]-3.*Q12[j+1]);
+                    const double electronPart =
+                        6.25*KB*nDij[s]/(x[i+1]*x[j+1])*Li*Lj/L11ee;
+                    INFO(mix.speciesName(i+1) << "-" << mix.speciesName(j+1)
+                        << ": heavy part " << heavyPart << ", electron part "
+                        << electronPart << ", library " << phi[s]);
+                    // The library adds 1e-16 to every mole fraction, which
+                    // is seen in the seventh digit for the traces of O2
+                    CHECK(std::abs(phi[s]-heavyPart-electronPart) <=
+                        1.e-6*(std::abs(heavyPart)+std::abs(electronPart)));
+                    largest = std::max(largest, std::abs(electronPart));
+                }
+            }
+            // The part is there to be seen
+            CHECK(largest > 1.e-6);
+
+            mix.smCorrectionsHeavy(1, phi);
+            CHECK((phi == 0.).all());
+        }
+    }
+}
+
 TEST_CASE("Electron properties do not depend on the heavy temperature",
           "[transport][electrons]")
 {

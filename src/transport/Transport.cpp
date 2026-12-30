@@ -957,7 +957,21 @@ void Transport::smCorrectionsHeavy(int order, Eigen::ArrayXd& phi)
     }
     phi *= 6.25 * KB;
 
-    //std::cout << phi << "\n" << std::endl;
+    // Part of the electrons, Magin (2004), Eq. 1.63a with the coefficients
+    // of Eq. 1.57g:
+    //   25/4 n kB D_ij/(x_i x_j) Lambda01_ie Lambda01_je/Lambda11_ee.
+    // Lee() and L01ei() hold the matrices without their common factor.
+    if (k == 1) {
+        const Matrix2d Lee = mp_esubsyst->Lee<2>();
+        const ArrayXd& L01 = m_collisions.L01ei();
+        const double xe = m_thermo.X()[0];
+        const double factor =
+            64.*xe/(75.*KB)*std::sqrt(mi(0)/(TWOPI*KB*m_thermo.Te()));
+        for (int j = 0, is = 1; j < nh; ++j, ++is)
+            for (int i = j+1; i < nh; ++i, ++is)
+                phi(is) += 6.25*KB*nDij(is)/(X(i+k)*X(j+k))*factor*
+                    L01(i+k)*L01(j+k)/Lee(1,1);
+    }
 }
 
 
