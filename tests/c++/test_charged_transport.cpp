@@ -548,16 +548,19 @@ TEST_CASE("Butler-Brokaw conductivity needs every element among the gas species"
 /**
  * With two temperatures the driving force of species i is
  * d_i = (grad p_i - Y_i grad p)/(n k Th), where p_i = n_i k Th for a heavy
- * species and p_e = n_e k Te.  The momentum balance of species i reads
+ * species and p_e = n_e k Te.  With r = Te/Th the equations of the theses of
+ * Magin (2004), Eq. 1.59, and Scoggins (2017), Tables A.1 and A.2, read
  *
- *   sum_j F_ij (V_j - V_i) = d_i - kappa_i E,
- *   F_ij = X_i X_j/D_ij,  F_ej = (Te/Th) X_e X_j/D_ej,
+ *   heavy i:   sum_j F_ij (V_j - V_i) + F_ie (V_e - r V_i) = d_i - kappa_i E
+ *   electrons:                      sum_j F_ej (r V_j - V_e) = d_e - kappa_e E
+ *
+ *   F_ij = X_i X_j/D_ij,  F_ej = r X_e X_j/D_ej,
  *   kappa_i = (X_i q_i - Y_i sum_j X_j q_j)/(k Th).
  *
- * The friction depends on the difference of the velocities alone, whatever
- * the two temperatures are.  The library returns E with the opposite sign.
+ * Magin derives them for weak thermal nonequilibrium.  The library returns E
+ * with the opposite sign.
  */
-TEST_CASE("Stefan Maxwell keeps the momentum balance with two temperatures",
+TEST_CASE("Stefan Maxwell solves the equations of Magin with two temperatures",
           "[transport][electrons]")
 {
     MixtureOptions opts("air_11");
@@ -619,8 +622,11 @@ TEST_CASE("Stefan Maxwell keeps the momentum balance with two temperatures",
                     double friction = 0., size = std::abs(drive[i]) +
                         std::abs(kappa[i]*field);
                     for (int j = 0; j < n; ++j) {
-                        friction += F(i,j)*(v[j]-v[i]);
-                        size += std::abs(F(i,j)*(v[j]-v[i]));
+                        // The factor r is on the heavy velocity of a pair
+                        const double vi = (j == e && i != e ? Te/Th*v[i] : v[i]);
+                        const double vj = (i == e && j != e ? Te/Th*v[j] : v[j]);
+                        friction += F(i,j)*(vj-vi);
+                        size += std::abs(F(i,j)*(vj-vi));
                     }
                     CHECK(std::abs(friction - drive[i] - kappa[i]*field) <
                         1.e-9*size);
@@ -660,9 +666,10 @@ TEST_CASE("Stefan Maxwell keeps the momentum balance with two temperatures",
 
 /**
  * One ion, its electron and one neutral gas at uniform temperatures and
- * pressure.  Without a current the ion and the electron move together, and the
- * sum of their two balances has no field and no friction between them.  In a
- * weakly ionized gas the ion flux is 1 + Te/Th times the ion's own diffusion.
+ * pressure, solved by hand from the equations of the test above.  Without a
+ * current the ion and the electron move together, and the sum of their two
+ * equations has no field and no friction between them.  In a weakly ionized
+ * gas the ion flux is 1 + Te/Th times the ion's own diffusion.
  */
 TEST_CASE("Ambipolar diffusion with two temperatures",
           "[transport][electrons]")
@@ -694,14 +701,18 @@ TEST_CASE("Ambipolar diffusion with two temperatures",
                 // The order of the pairs in nDij is 11, 12, 22
                 const double Di = gas.collisionDB().nDij()[1]/nd;
                 const double De = gas.collisionDB().nDei()[2]/nd;
+                const double Dei = gas.collisionDB().nDei()[1]/nd;
+                // The neutral gas moves with -recoil times this velocity
                 const double yn = rho[2]/(rho[0]+rho[1]+rho[2]);
-                const double velocity = -yn*(1.+ratio)*d[1] /
-                    (f*x[2]*(1./Di+ratio/De));
+                const double recoil = (1.-yn)/yn;
+                const double velocity = -(1.+ratio)*d[1] / (f*x[2]*
+                    ((1.+recoil)/Di + ratio*(1.+ratio*recoil)/De));
                 CHECK(std::abs(v[0]-velocity) < 1.e-9*std::abs(velocity));
                 CHECK(std::abs(v[1]-velocity) < 1.e-9*std::abs(velocity));
 
-                // Balance of the electron.  The field has the opposite sign.
-                const double drag = ratio*f*x[2]/De*(v[2]-v[0]);
+                // Equation of the electron.  The field has the opposite sign.
+                const double drag = ratio*f*(x[2]/De*(ratio*v[2]-v[0]) +
+                    x[1]/Dei*(ratio*v[1]-v[0]));
                 const double balance = (drag-d[0])*KB*Th/(f*QE);
                 CHECK(std::abs(field+balance) < 1.e-9*std::abs(balance));
 

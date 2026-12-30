@@ -613,14 +613,14 @@ void Transport::solveStefanMaxwell(double Th, double Te, const double* p_dp,
         const ArrayXd& nDei = m_collisions.nDei();
         ArrayXd phi; smCorrectionsElectron(order, phi);
         for (int i = 1; i < ns; ++i) {
-            // The friction of a pair depends on the difference of the two
-            // velocities, also when the temperatures differ.  The row of the
-            // electron is multiplied by Th/Te, as its driving force is below.
+            // Friction with V_e - Te/Th V_i as in the theses of Magin (2004),
+            // Eq. 1.59, and Scoggins (2017), Tables A.1 and A.2.  The row of
+            // the electron is multiplied by Th/Te, as its driving force below.
             const double fac = Te/Th*X(0)*X(i)/nDei(i)*nd*(1.0+phi(i));
             G(0,0) += fac;
             G(i,0) = -fac;
-            G(i,i) = fac;
-            G(0,i) = -Th/Te*fac;
+            G(i,i) = Te/Th*fac;
+            G(0,i) = -fac;
         }
         G(0,0) *= Th/Te;
 
