@@ -460,9 +460,9 @@ TEST_CASE("Equilibrium conductivity of a cold gas with ions equals the neutral g
  * Characterization.  Soret, reactive and equilibrium thermal conductivity in
  * W/(m K) of the library as it was before the solve for mixtures with
  * electrons changed (commit 4026765, Release, RRHO data of that commit):
- * equilibrate(T, P), then the three calls, printed with 13 digits.  The cold
- * rows are the ones that solve had made unbounded; the hot rows it had left
- * alone.
+ * equilibrate(T, P), then the three calls, printed with 13 digits.  These are
+ * the cold rows, the ones that solve had made unbounded.  They hold no
+ * electrons to speak of (mole fraction below 1e-16).
  */
 TEST_CASE("Equilibrium conductivities of gases with ions keep the values of the original library", "[transport][electrons]")
 {
@@ -472,18 +472,102 @@ TEST_CASE("Equilibrium conductivities of gases with ions keep the values of the 
         {"air_11",    200.,  2.460978116781e-07,  3.865328238646e-06, 2.320378205138e-02},
         {"air_11",    300.,  3.014070327137e-07, -5.747539852992e-08, 2.846954771945e-02},
         {"air_11",   1000.,  3.822182793467e-07,  5.859058367451e-05, 7.497233663943e-02},
-        {"air_11",   2000., -2.710938919115e-04,  4.227627250074e-02, 1.718434886973e-01},
-        {"air_11",   6000., -2.254702340438e-02,  2.295822644982e+00, 2.710996406580e+00},
-        {"air_11",  12000.,  4.080343415817e-03,  2.811414142551e+00, 3.446697896945e+00},
         {"Mars_19",   300.,  2.060384764335e-12, -2.137948643049e-06, 1.904194608804e-02},
-        {"Mars_19",  1500., -1.156255712468e-05,  9.284368776790e-03, 1.083672337156e-01},
-        {"Mars_19",  8000.,  2.435422197136e-03,  1.692191971260e+00, 2.288583018371e+00}
+        {"Mars_19",  1500., -1.156255712468e-05,  9.284368776790e-03, 1.083672337156e-01}
     };
 
     for (const Row& row : rows) {
         INFO(row.gas << " at " << row.T << " K");
         Mixture mix(row.gas);
         mix.equilibrate(row.T, P);
+        const double scale = 1.e-10*row.total;
+        CHECK(std::abs(mix.soretThermalConductivity() - row.soret) < scale);
+        CHECK(std::abs(mix.reactiveThermalConductivity() - row.reactive) < scale);
+        CHECK(std::abs(mix.equilibriumThermalConductivity() - row.total) < scale);
+    }
+}
+
+/*
+ * Scoggins (2017), Eq. 4.54 and 4.55: in equilibrium the driving force of
+ * species j per temperature gradient is dx_j/dT + (k_j^h + k_j^e)/T, with the
+ * thermal diffusion ratios of the heavy species and of the electrons, and
+ *
+ *   reactive = - sum_i rho_i h_i V_i,   Soret = - p sum_i (k_i^h + k_i^e) V_i
+ *
+ * in W/(m K), with the velocities V_i per temperature gradient of the
+ * Stefan-Maxwell system with the ambipolar field.  The original library left
+ * k^e out of both places.  Here the two sums are formed from the public
+ * functions, with k^e and without.
+ */
+TEST_CASE("Equilibrium conductivities hold the electron thermal diffusion ratios", "[transport][electrons]")
+{
+    for (const char* gas : {"air_11", "Mars_19"}) {
+        Mixture mix(gas);
+        const int ns = mix.nSpecies();
+        Eigen::ArrayXd dx(ns), kh(ns), ke(ns), h(ns);
+        Eigen::VectorXd d(ns), v(ns);
+
+        for (double P : {1000., ONEATM}) {
+            for (double T : {10000., 12000., 15000.}) {
+                INFO(gas << " at " << T << " K and " << P << " Pa");
+                mix.equilibrate(T, P);
+                mix.dXidT(dx.data());
+                mix.heavyThermalDiffusionRatios(kh.data());
+                mix.electronThermalDiffusionRatios(ke.data());
+                mix.speciesHOverRT(h.data());
+                REQUIRE(ke[0] > 1.e-3);
+
+                double sums[2][2];
+                for (int with = 0; with < 2; ++with) {
+                    const Eigen::ArrayXd k = (with ? (kh + ke).eval() : kh);
+                    d = (dx + k/T).matrix();
+                    double field;
+                    mix.stefanMaxwell(d.data(), v.data(), field);
+                    double reactive = 0., soret = 0.;
+                    for (int i = 0; i < ns; ++i) {
+                        reactive -= mix.density()*mix.Y()[i]*h[i]*RU*T
+                            / mix.speciesMw(i)*v[i];
+                        soret -= P*k[i]*v[i];
+                    }
+                    sums[with][0] = reactive;
+                    sums[with][1] = soret;
+                }
+
+                const double reactive = mix.reactiveThermalConductivity();
+                const double soret = mix.soretThermalConductivity();
+                const double scale = 1.e-8*mix.equilibriumThermalConductivity();
+                INFO("reactive " << reactive << ", sum with k^e "
+                    << sums[1][0] << ", without " << sums[0][0]
+                    << "; Soret " << soret << ", sum with k^e " << sums[1][1]
+                    << ", without " << sums[0][1] << " W/(m K)");
+                CHECK(std::abs(reactive - sums[1][0]) < scale);
+                CHECK(std::abs(soret - sums[1][1]) < scale);
+                // The term is seen: the sums without it are farther away
+                CHECK(std::abs(reactive - sums[0][0]) > 100.*scale);
+                CHECK(std::abs(soret - sums[0][1]) > 100.*scale);
+            }
+        }
+    }
+
+    // Recorded values of the rows with electrons, W/(m K): equilibrate(T, P)
+    // at 1000 Pa, then the three calls, printed with 13 digits (Release, the
+    // change that added k^e on commit 9ec75da).  The original library
+    // (commit 4026765), without k^e, gave for the same rows
+    //   air_11   2000 K  -2.710938919115e-04  4.227627250074e-02  1.718434886973e-01
+    //   air_11   6000 K  -2.254702340438e-02  2.295822644982e+00  2.710996406580e+00
+    //   air_11  12000 K   4.080343415817e-03  2.811414142551e+00  3.446697896945e+00
+    //   Mars_19  8000 K   2.435422197136e-03  1.692191971260e+00  2.288583018371e+00
+    struct Row { const char* gas; double T, soret, reactive, total; };
+    const Row rows[] = {
+        {"air_11",   2000., -2.710938992934e-04,  4.227627249329e-02, 1.718434886825e-01},
+        {"air_11",   6000., -2.260758066887e-02,  2.295759598746e+00, 2.710872803079e+00},
+        {"air_11",  12000.,  3.746422829618e-03,  2.811007306133e+00, 3.445957139942e+00},
+        {"Mars_19",  8000.,  2.556805645436e-03,  1.691455609575e+00, 2.287968040134e+00}
+    };
+    for (const Row& row : rows) {
+        INFO(row.gas << " at " << row.T << " K");
+        Mixture mix(row.gas);
+        mix.equilibrate(row.T, 1000.);
         const double scale = 1.e-10*row.total;
         CHECK(std::abs(mix.soretThermalConductivity() - row.soret) < scale);
         CHECK(std::abs(mix.reactiveThermalConductivity() - row.reactive) < scale);

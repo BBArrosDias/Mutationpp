@@ -274,10 +274,12 @@ double Transport::reactiveThermalConductivity()
     // Compute dX_i/dT
     m_thermo.dXidT(mp_wrk1);
 
-    // Compute the thermal diffusion ratios
+    // Compute the thermal diffusion ratios of the heavy species and of the
+    // electrons (Scoggins 2017, Eq. 4.54 and 4.55)
     heavyThermalDiffusionRatios(mp_wrk2);
-
-    // @todo Add the electron thermal diffusion ratios
+    if (m_thermo.hasElectrons())
+        Map<VectorXd>(mp_wrk2, m_thermo.nGas()) +=
+            mp_esubsyst->electronThermalDiffusionRatios();
 
     // Combine to get the driving forces
     for (int i = 0; i < m_thermo.nGas(); i++)
@@ -402,10 +404,12 @@ double Transport::soretThermalConductivity()
     // Compute dX_i/dT
     m_thermo.dXidT(mp_wrk1);
 
-    // Compute the thermal diffusion ratios
+    // Compute the thermal diffusion ratios of the heavy species and of the
+    // electrons (Scoggins 2017, Eq. 4.54 and 4.55)
     heavyThermalDiffusionRatios(mp_wrk2);
-
-    // @todo Add the electron thermal diffusion ratios
+    if (m_thermo.hasElectrons())
+        Map<VectorXd>(mp_wrk2, m_thermo.nGas()) +=
+            mp_esubsyst->electronThermalDiffusionRatios();
 
     // Combine to get the driving forces
     for (int i = 0; i < m_thermo.nGas(); i++)
