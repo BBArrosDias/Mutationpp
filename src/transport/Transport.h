@@ -248,6 +248,9 @@ public:
 	 * 	   \frac{k_{Tj}}{T} \right).
 	 * \f]
 	 *
+	 * Here \f$k_{Tj}\f$ is the sum of the thermal diffusion ratios of the
+	 * heavy species and of the electrons (Scoggins 2017, Eq. 4.51).
+	 *
 	 * The total mass diffusion flux of element \f$k\f$ for a mixture at
 	 * equilibrium can then be computed with
 	 * \f[

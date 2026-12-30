@@ -517,11 +517,12 @@ void Transport::equilDiffFluxFacsT(double* const p_F)
     // Compute the dXj/dT term
     m_thermo.dXidT(work1.data());
 
-    // Add thermal diffusion ratio term
+    // Add the thermal diffusion ratios of the heavy species and of the
+    // electrons (Scoggins 2017, Eq. 4.51)
     heavyThermalDiffusionRatios(work2.data());
+    if (m_thermo.hasElectrons())
+        work2 += mp_esubsyst->electronThermalDiffusionRatios().array();
     work1 += work2 / T;
-
-    // @todo Add electron thermal diffusion ratios
 
     // Compute the element averaged diffusion coefficients
     equilDiffFluxFacs(p_F);

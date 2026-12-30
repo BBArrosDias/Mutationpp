@@ -701,7 +701,10 @@ TEST_CASE("Exact diffusion matrix with electrons solves the Stefan-Maxwell equat
  * so that no electric current flows.  The original library left the field
  * out, and the electrons ran free.  Here the fluxes are rebuilt from the
  * diffusion matrix and the driving forces with these equations:
- * element k in kg/(m2 s), heat in W/m2, per unit gradient.
+ * element k in kg/(m2 s), heat in W/m2, per unit gradient.  For the
+ * temperature d_j = dx_j/dT + (k_j^h + k_j^e)/T, with the thermal diffusion
+ * ratios of the heavy species and of the electrons; the original library
+ * left k^e out.
  */
 namespace {
 
@@ -752,7 +755,7 @@ TEST_CASE("Equilibrium fluxes of a gas with electrons carry no electric current"
         const int ns = mix.nSpecies(), ne = mix.nElements();
         const int electron = mix.elementIndex("e-");
         REQUIRE(electron >= 0);
-        Eigen::VectorXd d(ns), k(ns), F(ne+1), Z(ne*(ne+1));
+        Eigen::VectorXd d(ns), k(ns), ke(ns), F(ne+1), Z(ne*(ne+1));
 
         for (double P : {1000., ONEATM}) {
             for (double T : {6000., 10000., 15000.}) {
@@ -766,12 +769,19 @@ TEST_CASE("Equilibrium fluxes of a gas with electrons carry no electric current"
                     INFO(gas << " at " << T << " K and " << P << " Pa, "
                         << (direction ? "pressure" : "temperature")
                         << " gradient");
-                    // The driving forces of the two functions
+                    // The driving forces of the two functions.  The one of
+                    // the temperature holds the thermal diffusion ratios of
+                    // the heavy species and of the electrons.
+                    double withoutElectronRatios = 0.;
                     if (direction == 0) {
                         mix.equilDiffFluxFacsT(F.data());
                         mix.dXidT(d.data());
                         mix.heavyThermalDiffusionRatios(k.data());
+                        mix.electronThermalDiffusionRatios(ke.data());
                         d += k/T;
+                        withoutElectronRatios =
+                            equilibriumFluxes(mix, d).withField[ne];
+                        d += ke/T;
                     } else {
                         mix.equilDiffFluxFacsP(F.data());
                         mix.dXidP(d.data());
@@ -799,6 +809,13 @@ TEST_CASE("Equilibrium fluxes of a gas with electrons carry no electric current"
                     // The field is seen in the heat carried
                     CHECK(std::abs(F[ne] - rebuilt.withoutField[ne]) >
                         1.e-3*std::abs(rebuilt.withField[ne]));
+                    // and so are the ratios of the electrons, less
+                    if (direction == 0) {
+                        INFO("heat without the electron ratios "
+                            << withoutElectronRatios);
+                        CHECK(std::abs(F[ne] - withoutElectronRatios) >
+                            1.e-6*std::abs(F[ne]));
+                    }
                 }
 
                 // Gradients of the element fractions: no current either.
