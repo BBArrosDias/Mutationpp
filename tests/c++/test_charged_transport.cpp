@@ -575,6 +575,121 @@ TEST_CASE("Equilibrium conductivities hold the electron thermal diffusion ratios
     }
 }
 
+/*
+ * The diffusion matrix "Exact" of a gas with electrons.  Its velocities
+ * V = -D d' must solve the Stefan-Maxwell equations of Magin (2004), Eq. 1.64,
+ * and Scoggins (2017), Eq. 2.86 and 2.87 with Tables A.1 and A.2, without
+ * electric field:
+ *
+ *   heavy i:   sum_j x_i x_j/D_ij (V_j - V_i)
+ *              + Te/Th x_i x_e/D_ie (V_e - Te/Th V_i) = d'_i
+ *   electron:  sum_j x_e x_j/D_ej (Te/Th V_j - V_e) = Th/Te d'_e
+ *
+ * with no net mass flux.  With the field E of the same equations the driving
+ * force is d' - kappa E, so the matrix must also give the velocities of
+ * Mixture::stefanMaxwell() with the field that function returns.  The
+ * original library inverted the block of the heavy species alone and left
+ * the row of the electron unset.
+ */
+TEST_CASE("Exact diffusion matrix with electrons solves the Stefan-Maxwell equations of the theses", "[transport][electrons]")
+{
+    MixtureOptions options("air_11");
+    options.setStateModel("ChemNonEqTTv");
+    Mixture mix(options);
+    mix.setDiffusionMatrixAlgo("Exact");
+    REQUIRE(mix.speciesIndex("e-") == 0);
+    const int ns = mix.nSpecies();
+    Mixture equilibrium("air_11");
+
+    for (double composition : {9000., 14000.}) {
+        equilibrium.equilibrate(composition, 1.e4);
+        Eigen::VectorXd rho(ns);
+        for (int i = 0; i < ns; ++i)
+            rho[i] = equilibrium.density()*equilibrium.Y()[i];
+
+        for (double ratio : {1., 0.5, 2.}) {   // Te/Th
+            const double T[] = {composition/ratio, composition};
+            INFO("composition of " << composition << " K, Th = " << T[0]
+                << " K, Te = " << T[1] << " K");
+            mix.setState(rho.data(), T, 1);
+            const Eigen::ArrayXd x = Eigen::Map<const Eigen::ArrayXd>(mix.X(), ns);
+            const Eigen::ArrayXd y = Eigen::Map<const Eigen::ArrayXd>(mix.Y(), ns);
+            const double n = mix.numberDensity();
+
+            // Driving forces of the size of the mole fractions, sum zero
+            Eigen::VectorXd d(ns);
+            for (int i = 0; i < ns; ++i)
+                d[i] = x[i]*(1. + 0.3*i - 0.05*i*i);
+            d.array() -= x*d.sum();
+            REQUIRE(std::abs(d.sum()) < 1.e-14);
+
+            const Eigen::MatrixXd D = mix.diffusionMatrix();
+            REQUIRE(D.allFinite());
+            const Eigen::VectorXd v = -D*d;
+
+            // Binary coefficients n D_ij of the heavy pairs and n D_ie
+            const Eigen::ArrayXd packed = mix.collisionDB().nDij();
+            const Eigen::ArrayXd nDei = mix.collisionDB().nDei();
+            Eigen::MatrixXd nDij = Eigen::MatrixXd::Zero(ns, ns);
+            for (int j = 1, k = 1; j < ns; ++j, ++k)
+                for (int i = j+1; i < ns; ++i, ++k)
+                    nDij(i,j) = nDij(j,i) = packed[k];
+
+            const double size = d.cwiseAbs().maxCoeff();
+            double electron = 0.;
+            for (int i = 1; i < ns; ++i) {
+                double friction = ratio*x[i]*x[0]*n/nDei[i]*(v[0]-ratio*v[i]);
+                for (int j = 1; j < ns; ++j)
+                    if (j != i)
+                        friction += x[i]*x[j]*n/nDij(i,j)*(v[j]-v[i]);
+                INFO(mix.speciesName(i) << ": friction " << friction
+                    << ", driving force " << d[i]);
+                CHECK(std::abs(friction - d[i]) <= 1.e-9*size);
+                electron += x[0]*x[i]*n/nDei[i]*(ratio*v[i]-v[0]);
+            }
+            INFO("electron: friction " << electron << ", driving force "
+                << d[0]/ratio);
+            CHECK(std::abs(electron - d[0]/ratio) <= 1.e-9*size);
+            CHECK(std::abs((y*v.array()).sum()) <=
+                1.e-10*v.cwiseAbs().maxCoeff());
+
+            // The solve with the ambipolar field
+            Eigen::VectorXd ambipolar(ns);
+            double field;
+            mix.stefanMaxwell(d.data(), ambipolar.data(), field);
+            REQUIRE(field != 0.);
+            Eigen::ArrayXd q(ns), M(ns);
+            for (int i = 0; i < ns; ++i) {
+                q[i] = mix.speciesCharge(i);
+                M[i] = mix.speciesMw(i);
+            }
+            const Eigen::ArrayXd kappa =
+                x*(q - M*(q*x).sum()/(M*x).sum())/(KB*T[0]);
+            const Eigen::VectorXd withField =
+                -D*(d - (kappa*field).matrix());
+            INFO("with the field: matrix " << withField.transpose()
+                << "\nsolve " << ambipolar.transpose());
+            // The field holds back electrons that would run a million times
+            // faster, so the difference of the two terms loses digits.
+            CHECK((withField - ambipolar).cwiseAbs().maxCoeff() <=
+                1.e-5*ambipolar.cwiseAbs().maxCoeff());
+        }
+    }
+
+    // Without electrons the matrix is the one of the original library, which
+    // gives the velocities of the Stefan-Maxwell solve
+    Mixture neutral("air_5");
+    neutral.setDiffusionMatrixAlgo("Exact");
+    neutral.equilibrate(6000., ONEATM);
+    Eigen::VectorXd d(neutral.nSpecies()), v(neutral.nSpecies());
+    neutral.dXidT(d.data());
+    double field;
+    neutral.stefanMaxwell(d.data(), v.data(), field);
+    const Eigen::VectorXd matrix = -neutral.diffusionMatrix()*d;
+    CHECK((matrix - v).cwiseAbs().maxCoeff() <=
+        1.e-10*v.cwiseAbs().maxCoeff());
+}
+
 /**
  * The Butler-Brokaw formula forms every species from the elements and takes
  * each element as the gas species of its name.  For a list without one of
